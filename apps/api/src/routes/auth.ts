@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { WorkerContext } from '../env';
 import { getDatabase } from '../db/client';
 import { engineInvitations, engineUsers } from '../db/schema';
-import { currentUser, createSession, destroySession, requireEngineAdmin } from '../auth/session';
+import { currentUser, createSession, destroySession, requireEngineAdmin, setSessionCookie } from '../auth/session';
 import { derivePassword, hashPassword, hashToken, randomToken, safeEqual } from '../auth/crypto';
 import { recordEvent } from '../services/events';
 import { rateLimit, clientKey } from '../utils/ratelimit';
@@ -28,15 +28,20 @@ authRoutes.get('/setup-status', async (c) => {
   if (users.length) return c.json({ data: { bootstrapAvailable: false, blocker: 'already_initialized' as const } });
   if (!tokenConfigured) return c.json({ data: { bootstrapAvailable: false, blocker: 'bootstrap_token_missing' as const } });
 
-  // Read-only permission preflight: avoid showing a setup form that cannot persist
-  // the administrator, audit event, and first session with the Worker DB role.
+  // Read-only permission preflight. An explicit denial can explain why setup is
+  // unavailable; missing/null metadata is treated as unknown and may be tested by
+  // the protected bootstrap write instead of hiding the form.
   const result = await db.execute(sql`SELECT
     has_table_privilege(current_user, 'public.engine_users', 'INSERT') AS can_insert_user,
     has_table_privilege(current_user, 'public.engine_sessions', 'INSERT') AS can_insert_session,
     has_table_privilege(current_user, 'public.engine_document_events', 'INSERT') AS can_insert_event
   `);
-  const access = result.rows[0] as { can_insert_user?: boolean; can_insert_session?: boolean; can_insert_event?: boolean } | undefined;
-  const canPersistBootstrap = Boolean(access?.can_insert_user && access.can_insert_session && access.can_insert_event);
+  const access = result.rows[0] as { can_insert_user?: boolean | null; can_insert_session?: boolean | null; can_insert_event?: boolean | null } | undefined;
+  // Treat an absent/null privilege result as unknown, not as an explicit denial.
+  // The bootstrap write itself remains authoritative and reports permission errors.
+  const canPersistBootstrap = access?.can_insert_user !== false
+    && access?.can_insert_session !== false
+    && access?.can_insert_event !== false;
   return c.json({ data: {
     bootstrapAvailable: canPersistBootstrap,
     blocker: canPersistBootstrap ? null : 'database_write_permissions_missing' as const,
@@ -58,10 +63,39 @@ authRoutes.post('/bootstrap', async (c) => {
   const id = crypto.randomUUID();
   const email = normalizeEmail(parsed.data.email);
   const displayName = parsed.data.displayName.trim();
-  await db.insert(engineUsers).values({ id, email, displayName, role: 'engine_admin', passwordHash: credentials.hash, passwordSalt: credentials.salt });
-  await recordEvent(db, { actorId: id, eventType: 'engine_bootstrapped', message: 'Initial engine administrator created.' });
+  const sessionToken = randomToken();
+  const sessionTokenHash = await hashToken(sessionToken);
+  const sessionExpiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
+
+  // Neon HTTP does not support Drizzle's interactive transaction API. Use one
+  // data-modifying statement so the account, audit event, and session either all
+  // commit or all roll back; never leave a half-created first administrator.
+  try {
+    await db.execute(sql`WITH created_user AS (
+      INSERT INTO public.engine_users (id, email, display_name, role, password_hash, password_salt)
+      VALUES (${id}, ${email}, ${displayName}, 'engine_admin', ${credentials.hash}, ${credentials.salt})
+      RETURNING id
+    ), created_event AS (
+      INSERT INTO public.engine_document_events (id, actor_id, event_type, message, details)
+      SELECT ${randomToken(18)}, id, 'engine_bootstrapped', 'Initial engine administrator created.', '{}'::jsonb
+      FROM created_user
+      RETURNING id
+    ), created_session AS (
+      INSERT INTO public.engine_sessions (token_hash, user_id, expires_at)
+      SELECT ${sessionTokenHash}, id, ${sessionExpiresAt}
+      FROM created_user
+      RETURNING token_hash
+    )
+    SELECT id FROM created_user`);
+  } catch (error) {
+    if (safeErrorDiagnostics(error).errorCode === '42501') {
+      throw new ApiError(503, 'database_write_denied', 'The engine database role lacks permission to finish account setup.', { cause: error });
+    }
+    throw error;
+  }
+
   const user = { id, email, displayName, role: 'engine_admin' as const };
-  await createSession(c, { ...user, active: true });
+  setSessionCookie(c, sessionToken, sessionExpiresAt);
   return c.json({ data: { user: publicUser(user) } }, 201);
 });
 

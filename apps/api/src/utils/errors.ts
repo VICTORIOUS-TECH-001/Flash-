@@ -1,6 +1,6 @@
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
-    super(message);
+  constructor(readonly status: number, readonly code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'ApiError';
   }
 }
@@ -23,7 +23,8 @@ export function safeErrorDiagnostics(error: unknown): { errorType: string; error
     const candidate = 'code' in current ? (current as { code?: unknown }).code : undefined;
     if (typeof candidate === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(candidate)) {
       errorCode = candidate;
-      break;
+      // Prefer a nested SQLSTATE (for example 42501) over a translated API code.
+      if (/^[0-9A-Z]{5}$/.test(candidate)) break;
     }
     current = 'cause' in current ? (current as { cause?: unknown }).cause : undefined;
   }

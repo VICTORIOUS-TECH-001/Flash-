@@ -13,11 +13,7 @@ export type EngineUser = { id: string; email: string; displayName: string; role:
 
 type Ctx = Context<WorkerContext>;
 
-export async function createSession(c: Ctx, user: EngineUser) {
-  const token = randomToken();
-  const expiresAt = new Date(Date.now() + SESSION_HOURS * 60 * 60 * 1000);
-  const db = getDatabase(c.env);
-  await db.insert(engineSessions).values({ tokenHash: await hashToken(token), userId: user.id, expiresAt });
+export function setSessionCookie(c: Ctx, token: string, expiresAt: Date) {
   setCookie(c, COOKIE, token, {
     httpOnly: true,
     secure: c.env.APP_ENV !== 'development',
@@ -25,6 +21,14 @@ export async function createSession(c: Ctx, user: EngineUser) {
     path: '/',
     expires: expiresAt,
   });
+}
+
+export async function createSession(c: Ctx, user: EngineUser) {
+  const token = randomToken();
+  const expiresAt = new Date(Date.now() + SESSION_HOURS * 60 * 60 * 1000);
+  const db = getDatabase(c.env);
+  await db.insert(engineSessions).values({ tokenHash: await hashToken(token), userId: user.id, expiresAt });
+  setSessionCookie(c, token, expiresAt);
 }
 
 export async function currentUser(c: Ctx): Promise<EngineUser | null> {
