@@ -9,6 +9,10 @@ This is an isolated engine service. Do not configure Fire Counsel's production d
 - For API-backed local testing, configure disposable engine-only bindings in Wrangler local secrets and a disposable Neon database. Never copy real student documents, Fire Counsel keys, or production credentials into the local environment.
 - `npm test` exercises the Worker lifecycle with in-memory PGlite and synthetic R2, queue, provider, and Fire Counsel adapters; it does not call external services or require credentials.
 
+## Cloudflare Workers Builds settings
+
+This repository is a Vite/React UI served as Worker static assets plus a Hono Worker API. Hono is intentional for the API/runtime; this is not a Next.js Node server. In Cloudflare Workers Builds, use repository root `/`, build command `npm run build`, and deploy command `npm run deploy`. The latter expands to `wrangler deploy --config apps/api/wrangler.toml`; a bare `npx wrangler deploy` from the repository root misses the nested config and triggers framework auto-detection. The worker name is `flash` to match the Cloudflare project shown in the deploy log. The `[assets]` binding serves `dist` as configured in Wrangler, so do not deploy the UI as a separate Pages site for this configuration.
+
 ## Before any deployment (requires separate explicit authorization)
 
 1. Create a separate Neon project and review/apply `migrations/0001_engine.sql` there. The app does not migrate on startup.
