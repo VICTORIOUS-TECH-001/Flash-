@@ -64,7 +64,6 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     env = {
       APP_ENV: 'test', MOCK_PROVIDERS: 'true', MOCK_FIRE_COUNSEL: 'true',
       DATABASE_URL: 'pglite://in-memory-only', DB: db,
-      SESSION_SECRET: 'synthetic-session-secret-not-for-production',
       CREDENTIAL_ENCRYPTION_KEY: '', BOOTSTRAP_TOKEN: 'synthetic-bootstrap-token-very-long',
       FIRE_COUNSEL_API_BASE_URL: 'https://fire-counsel.synthetic.invalid',
       FIRE_COUNSEL_API_SECRET: 'synthetic-fire-counsel-signing-secret',
@@ -157,7 +156,7 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
 
     const callbackBody = JSON.stringify({ documentId, submissionId: 'fc-synthetic-receipt-1', status: 'published', occurredAt: new Date().toISOString() });
     const timestamp = Math.floor(Date.now() / 1000).toString();
-    const signature = await signCallback(env.FIRE_COUNSEL_API_SECRET, timestamp, callbackBody);
+    const signature = await signCallback(env.FIRE_COUNSEL_API_SECRET!, timestamp, callbackBody);
     const callback = await app.request('/api/integrations/fire-counsel/callback', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fire-Counsel-Timestamp': timestamp, 'X-Fire-Counsel-Signature': signature }, body: callbackBody,
     }, env);

@@ -74,6 +74,7 @@ export default function App() {
   const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
   const [bootstrapBusy, setBootstrapBusy] = useState(false);
   const [bootstrapError, setBootstrapError] = useState('');
+  const [setupStatusError, setSetupStatusError] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invitationUrl, setInvitationUrl] = useState('');
   const [page, setPage] = useState(1);
@@ -94,7 +95,11 @@ export default function App() {
     if (demoMode) return;
     let alive = true;
     api.health().then(() => { if (alive) setConnected(true); }).catch(() => { if (alive) setConnected(false); });
-    api.setupStatus().then((status) => { if (alive) setBootstrapAvailable(status.bootstrapAvailable); }).catch(() => undefined);
+    api.setupStatus().then((status) => {
+      if (alive) { setBootstrapAvailable(status.bootstrapAvailable); setSetupStatusError(''); }
+    }).catch((error) => {
+      if (alive) setSetupStatusError(error instanceof Error ? error.message : 'Engine setup status could not be checked.');
+    });
     api.session().then(async (session) => {
       if (!alive) return;
       setUser(session.user);
@@ -326,7 +331,7 @@ await api.uploadPages(created.id, batch);
   if (!demoMode && !user && inviteToken) return <InvitationAcceptScreen onSubmit={handleAcceptInvitation} />;
   if (!demoMode && !user) return bootstrapAvailable
     ? <FirstAdminSetup connected={connected} busy={bootstrapBusy} error={bootstrapError} onSubmit={handleBootstrap} />
-    : <SignInScreen loading={false} connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError} busy={loginBusy} onSubmit={handleLogin} />;
+    : <SignInScreen loading={false} connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError || setupStatusError} busy={loginBusy} onSubmit={handleLogin} />;
 
   return (
     <div className="app-shell">

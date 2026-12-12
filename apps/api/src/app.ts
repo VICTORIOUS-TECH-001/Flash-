@@ -7,7 +7,7 @@ import { authRoutes } from './routes/auth';
 import { healthRoutes } from './routes/health';
 import { integrationRoutes } from './routes/integration';
 import { providerRoutes } from './routes/providers';
-import { errorResponse } from './utils/errors';
+import { errorResponse, safeErrorDiagnostics } from './utils/errors';
 
 export function createApp() {
   const app = new Hono<WorkerContext>();
@@ -40,8 +40,18 @@ export function createApp() {
 
   app.onError((error, c) => {
     const safe = errorResponse(error);
-    if (safe.status >= 500) console.error('Engine API error', { code: safe.code });
-    return c.json({ error: { code: safe.code, message: safe.message } }, safe.status as 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503);
+    const requestId = crypto.randomUUID();
+    c.header('X-Request-Id', requestId);
+    if (safe.status >= 500) {
+      console.error('Engine API error', {
+        requestId,
+        method: c.req.method,
+        path: c.req.path,
+        apiCode: safe.code,
+        ...safeErrorDiagnostics(error),
+      });
+    }
+    return c.json({ error: { code: safe.code, message: safe.message }, requestId }, safe.status as 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503);
   });
   return app;
 }
