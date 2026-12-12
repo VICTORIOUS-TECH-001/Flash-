@@ -28,7 +28,7 @@ export async function validateDocumentFile(file: File, maxBytes: number): Promis
 }
 
 export type PageUpload = { pageNumber: number; rawText: string; imageBase64?: string; imageMimeType?: string };
-export function validatePageUpload(value: unknown): PageUpload[] {
+export function validatePageUpload(value: unknown, maxPages: number = MAX_PAGES): PageUpload[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 10) throw new ApiError(400, 'pages_invalid', 'Send between one and ten pages per upload batch.');
   const pages: PageUpload[] = [];
   const seen = new Set<number>();
@@ -36,7 +36,7 @@ export function validatePageUpload(value: unknown): PageUpload[] {
     if (!item || typeof item !== 'object') throw new ApiError(400, 'page_invalid', 'A page record is invalid.');
     const page = item as Record<string, unknown>;
     const pageNumber = Number(page.pageNumber);
-    if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > MAX_PAGES || seen.has(pageNumber)) throw new ApiError(400, 'page_number_invalid', 'Page numbers must be unique integers from 1 to 200.');
+    if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > maxPages || seen.has(pageNumber)) throw new ApiError(400, 'page_number_invalid', `Page numbers must be unique integers from 1 to ${maxPages}.`);
     if (typeof page.rawText !== 'string' || page.rawText.length > 100_000) throw new ApiError(400, 'page_text_invalid', 'Page text must be a string of at most 100,000 characters.');
     if (page.imageBase64 != null && (typeof page.imageBase64 !== 'string' || page.imageBase64.length > 1_300_000)) throw new ApiError(413, 'page_image_too_large', 'Page preview image is larger than 1 MB.');
     const imageMimeType = page.imageMimeType == null ? undefined : String(page.imageMimeType);

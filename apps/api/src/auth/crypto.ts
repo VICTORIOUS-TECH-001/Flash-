@@ -1,3 +1,5 @@
+import { bytesToBase64 } from '../utils/base64';
+
 const encoder = new TextEncoder();
 const PBKDF2_ROUNDS = 310_000;
 
@@ -7,7 +9,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer { const result = new Arra
 
 export function randomToken(bytes = 32): string {
   const data = crypto.getRandomValues(new Uint8Array(bytes));
-  return btoa(String.fromCharCode(...data)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return bytesToBase64(data).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 export async function hashToken(token: string): Promise<string> {

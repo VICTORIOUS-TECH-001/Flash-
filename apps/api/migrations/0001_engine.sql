@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS engine_documents (
 );
 CREATE INDEX IF NOT EXISTS engine_documents_status_created_idx ON engine_documents(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS engine_documents_source_idx ON engine_documents(source, source_reference);
-CREATE INDEX IF NOT EXISTS engine_documents_sha_idx ON engine_documents(sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS engine_documents_sha_idx ON engine_documents(sha256);
 
 CREATE TABLE IF NOT EXISTS engine_document_pages (
   document_id text NOT NULL REFERENCES engine_documents(id) ON DELETE CASCADE,

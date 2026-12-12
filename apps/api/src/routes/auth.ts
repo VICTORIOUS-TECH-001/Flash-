@@ -7,7 +7,8 @@ import { engineInvitations, engineUsers } from '../db/schema';
 import { currentUser, createSession, destroySession, requireEngineAdmin, setSessionCookie } from '../auth/session';
 import { derivePassword, hashPassword, hashToken, randomToken, safeEqual } from '../auth/crypto';
 import { recordEvent } from '../services/events';
-import { ApiError, safeErrorDiagnostics } from '../utils/errors';
+import { rateLimit, clientKey } from '../utils/ratelimit';
+import { ApiError } from '../utils/errors';
 
 export const authRoutes = new Hono<WorkerContext>();
 const bootstrapSchema = z.object({ email: z.email().max(254), displayName: z.string().trim().min(2).max(100), password: z.string().min(12).max(200) });
@@ -49,6 +50,7 @@ authRoutes.get('/setup-status', async (c) => {
 
 // One-time, secret-protected first administrator setup; it closes after the first account.
 authRoutes.post('/bootstrap', async (c) => {
+  if (!rateLimit(clientKey(c, 'bootstrap'), 5, 60_000)) throw new ApiError(429, 'rate_limited', 'Too many setup attempts. Wait a moment and try again.');
   const expected = c.env.BOOTSTRAP_TOKEN?.trim();
   const supplied = (c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
   if (!expected || !safeEqual(expected, supplied)) throw new ApiError(404, 'not_found', 'Route not found.');
@@ -98,6 +100,7 @@ authRoutes.post('/bootstrap', async (c) => {
 });
 
 authRoutes.post('/login', async (c) => {
+  if (!rateLimit(clientKey(c, 'login'), 10, 60_000)) throw new ApiError(429, 'rate_limited', 'Too many sign-in attempts. Wait a moment and try again.');
   const parsed = loginSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) throw new ApiError(400, 'validation_error', 'Enter your engine email and password.');
   const email = normalizeEmail(parsed.data.email);
@@ -140,6 +143,7 @@ authRoutes.post('/invitations', async (c) => {
 });
 
 authRoutes.post('/accept-invitation', async (c) => {
+  if (!rateLimit(clientKey(c, 'accept'), 10, 60_000)) throw new ApiError(429, 'rate_limited', 'Too many invitation attempts. Wait a moment and try again.');
   const parsed = acceptSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) throw new ApiError(400, 'validation_error', 'Use a valid invitation and a password with at least 12 characters.');
   const db = getDatabase(c.env);

@@ -16,7 +16,7 @@ const providerSchema = z.object({
   provider: z.enum(['anthropic', 'gemini', 'openai_compatible']),
   displayName: z.string().trim().min(2).max(80),
   model: z.string().trim().min(2).max(140),
-  baseUrl: z.string().url().max(300).optional().or(z.literal('')),
+  baseUrl: z.url().max(300).optional().or(z.literal('')),
   apiKey: z.string().trim().min(8).max(500),
   allowPaid: z.boolean().default(false),
   enabled: z.boolean().default(true),
