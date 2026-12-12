@@ -69,7 +69,7 @@ describe('runtime database readiness and diagnostics', () => {
     }
   });
 
-  it('blocks bootstrap when the Worker database role cannot persist setup records', async () => {
+  it('blocks bootstrap when the Worker database role explicitly lacks a required write permission', async () => {
     const env = {
       APP_ENV: 'test',
       DATABASE_URL: 'pglite://permission-check',
@@ -82,6 +82,44 @@ describe('runtime database readiness and diagnostics', () => {
     const response = await createApp().request('/api/auth/setup-status', {}, env);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: { bootstrapAvailable: false, blocker: 'database_write_permissions_missing' } });
+  });
+
+  it('keeps bootstrap available when the privilege preflight result is missing or unknown', async () => {
+    const env = {
+      APP_ENV: 'test',
+      DATABASE_URL: 'pglite://unknown-permissions',
+      BOOTSTRAP_TOKEN: 'synthetic-bootstrap-token-not-for-production',
+      DB: {
+        select: () => ({ from: () => ({ limit: async () => [] }) }),
+        execute: async () => ({ rows: [] }),
+      },
+    } as unknown as EngineBindings;
+    const response = await createApp().request('/api/auth/setup-status', {}, env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ data: { bootstrapAvailable: true, blocker: null } });
+  });
+
+  it('returns a safe actionable response for a Postgres write-permission error during bootstrap', async () => {
+    const env = {
+      APP_ENV: 'test',
+      DATABASE_URL: 'pglite://permission-denied',
+      BOOTSTRAP_TOKEN: 'synthetic-bootstrap-token-not-for-production',
+      DB: {
+        select: () => ({ from: () => ({ limit: async () => [] }) }),
+        execute: async () => { throw Object.assign(new Error('sensitive SQL detail'), { code: '42501' }); },
+      },
+    } as unknown as EngineBindings;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const response = await createApp().request('/api/auth/bootstrap', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@example.test', displayName: 'Test Admin', password: 'test-admin-password-123' }),
+    }, env);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: 'database_write_denied', message: 'The engine database role lacks permission to finish account setup.' } });
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0][1]).toMatchObject({ errorType: 'ApiError', errorCode: '42501' });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive SQL detail');
   });
 
   it('adds a reference id and safe error metadata for failed API requests', async () => {

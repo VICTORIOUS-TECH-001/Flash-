@@ -169,4 +169,30 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     expect(finalData.revisions[0].newText).toContain('Corrected synthetic text');
     expect(finalData.revisions[0].actorId).not.toBe(admin.id);
   });
+
+  it('rolls back account, audit event, and session together if any bootstrap write fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await pg.exec(`
+      CREATE FUNCTION fail_engine_session_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'synthetic session insert failure'; END;
+      $$;
+      CREATE TRIGGER fail_engine_session_insert
+      BEFORE INSERT ON engine_sessions
+      FOR EACH ROW EXECUTE FUNCTION fail_engine_session_insert();
+    `);
+
+    const response = await app.request('/api/auth/bootstrap', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'atomic@synthetic.test', displayName: 'Atomic Admin', password: 'synthetic-admin-password-02' }),
+    }, env);
+    expect(response.status).toBe(500);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    const users = await pg.query('SELECT id FROM engine_users');
+    const events = await pg.query("SELECT id FROM engine_document_events WHERE event_type = 'engine_bootstrapped'");
+    const sessions = await pg.query('SELECT token_hash FROM engine_sessions');
+    expect(users.rows).toHaveLength(0);
+    expect(events.rows).toHaveLength(0);
+    expect(sessions.rows).toHaveLength(0);
+  });
 });
