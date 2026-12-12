@@ -17,11 +17,15 @@ export function safeErrorDiagnostics(error: unknown): { errorType: string; error
   const errorType = error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,49}$/.test(error.name)
     ? error.name
     : 'UnknownError';
-  const code = error && typeof error === 'object' && 'code' in error
-    ? (error as { code?: unknown }).code
-    : undefined;
-  return {
-    errorType,
-    ...(typeof code === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(code) ? { errorCode: code } : {}),
-  };
+  let current: unknown = error;
+  let errorCode: string | undefined;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    const candidate = 'code' in current ? (current as { code?: unknown }).code : undefined;
+    if (typeof candidate === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(candidate)) {
+      errorCode = candidate;
+      break;
+    }
+    current = 'cause' in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return { errorType, ...(errorCode ? { errorCode } : {}) };
 }
