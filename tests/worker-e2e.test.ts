@@ -170,6 +170,35 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     expect(finalData.revisions[0].actorId).not.toBe(admin.id);
   });
 
+  it('processes a large scanned-page preview without argument-limit failures', async () => {
+    const bootstrap = await app.request('/api/auth/bootstrap', {
+      method: 'POST', headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'image@synthetic.test', displayName: 'Image Test', password: 'synthetic-admin-password-03' }),
+    }, env);
+    expect(bootstrap.status).toBe(201);
+    const cookie = cookieFrom(bootstrap);
+    const source = new File(['%PDF-1.4 synthetic scan'], 'synthetic-scan.pdf', { type: 'application/pdf' });
+    const form = new FormData(); form.set('file', source); form.set('category', 'Synthetic');
+    const uploaded = await app.request('/api/documents', { method: 'POST', headers: { Cookie: cookie }, body: form }, env);
+    expect(uploaded.status).toBe(201);
+    const documentId = (await uploaded.json() as { data: { id: string } }).data.id;
+
+    const preview = new Uint8Array(256_000);
+    preview.set([0xff, 0xd8, 0xff]);
+    const pages = await app.request(`/api/documents/${documentId}/pages`, {
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pages: [{ pageNumber: 1, rawText: 'Synthetic scanned page', imageBase64: Buffer.from(preview).toString('base64'), imageMimeType: 'image/jpeg' }] }),
+    }, env);
+    expect(pages.status).toBe(202);
+    const complete = await app.request(`/api/documents/${documentId}/complete-upload`, {
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ pageCount: 1 }),
+    }, env);
+    expect(complete.status).toBe(202);
+    await processDocumentMessage(queued[0], env);
+    const detail = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: cookie } }, env);
+    expect((await detail.json() as { data: { status: string } }).data.status).toBe('needs_review');
+  });
+
   it('rolls back account, audit event, and session together if any bootstrap write fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await pg.exec(`

@@ -9,7 +9,16 @@ import { verifyPage } from '../providers/router';
 
 const PAGES_PER_JOB = 3;
 const LEASE_MS = 240_000;
-function base64(bytes: Uint8Array) { return btoa(String.fromCharCode(...bytes)); }
+
+/** Encode large private page previews without exceeding V8's function argument cap. */
+function base64(bytes: Uint8Array) {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
 
 /** A job handles only a few pages per queue delivery. Each page write is a durable
  * checkpoint, so a later provider failure does not repeat completed OCR/model calls. */
