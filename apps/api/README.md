@@ -11,7 +11,7 @@ This is an isolated engine service. Do not configure Fire Counsel's production d
 
 ## Cloudflare Workers Builds settings
 
-This repository is a Vite/React UI served as Worker static assets plus a Hono Worker API. Hono is intentional for the API/runtime; this is not a Next.js Node server. In Cloudflare Workers Builds, use repository root `/`, build command `npm run build`, and deploy command `npm run deploy`. The latter expands to `wrangler deploy --config apps/api/wrangler.toml`; a bare `npx wrangler deploy` from the repository root misses the nested config and triggers framework auto-detection. The worker name is `flash` to match the Cloudflare project shown in the deploy log. The `[assets]` binding serves `dist` as configured in Wrangler, so do not deploy the UI as a separate Pages site for this configuration.
+This repository is a Vite/React UI served as Worker static assets plus a Hono Worker API. Hono is intentional for the API/runtime; this is not a Next.js Node server. In Cloudflare Workers Builds, use repository root `/`, build command `npm run build`, and deploy command `npm run deploy` (or `npx wrangler deploy`). A root `wrangler.toml` is included so Wrangler reads the entrypoint, assets, and bindings directly instead of invoking framework auto-detection. The worker name is `flash` to match the Cloudflare project shown in the deploy log. The `[assets]` binding serves `dist`; do not deploy the UI as a separate Pages site for this configuration.
 
 ## Before any deployment (requires separate explicit authorization)
 
