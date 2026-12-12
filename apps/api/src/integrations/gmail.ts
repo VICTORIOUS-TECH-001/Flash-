@@ -1,0 +1,37 @@
+import type { EngineBindings } from '../env';
+
+let cachedAccessToken: { value: string; expiresAt: number } | null = null;
+
+async function accessToken(env: EngineBindings, fetchImpl: typeof fetch): Promise<string | null> {
+  const clientId = env.GMAIL_OAUTH_CLIENT_ID;
+  const clientSecret = env.GMAIL_OAUTH_CLIENT_SECRET;
+  const refreshToken = env.GMAIL_OAUTH_REFRESH_TOKEN;
+  if (!clientId || !clientSecret || !refreshToken) return null;
+  if (cachedAccessToken && cachedAccessToken.expiresAt > Date.now() + 60_000) return cachedAccessToken.value;
+  const response = await fetchImpl('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' }),
+    redirect: 'error', signal: AbortSignal.timeout(8_000),
+  });
+  const body = await response.json().catch(() => ({})) as { access_token?: string; expires_in?: number };
+  if (!response.ok || !body.access_token) return null;
+  cachedAccessToken = { value: body.access_token, expiresAt: Date.now() + (body.expires_in || 3600) * 1000 };
+  return body.access_token;
+}
+
+/** Gmail API uses HTTPS; Cloudflare Workers do not connect directly to SMTP. */
+export async function sendGmailNotice(env: EngineBindings, input: { to: string; subject: string; text: string }, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const token = await accessToken(env, fetchImpl);
+  const from = env.GMAIL_SENDER;
+  if (!token || !from) return false;
+  const rawMessage = [
+    `From: ${from}`, `To: ${input.to}`, `Subject: ${input.subject}`,
+    'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.text,
+  ].join('\r\n');
+  const encoded = btoa(unescape(encodeURIComponent(rawMessage))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  const response = await fetchImpl('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw: encoded }), redirect: 'error', signal: AbortSignal.timeout(8_000),
+  });
+  return response.ok;
+}
