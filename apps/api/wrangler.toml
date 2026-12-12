@@ -1,4 +1,4 @@
-name = "fire-counsel-document-engine"
+name = "flash"
 main = "src/worker.ts"
 compatibility_date = "2026-12-12"
 compatibility_flags = ["nodejs_compat"]
