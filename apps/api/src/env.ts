@@ -1,0 +1,34 @@
+export type EngineBindings = {
+  DATABASE_URL: string;
+  SESSION_SECRET: string;
+  CREDENTIAL_ENCRYPTION_KEY: string;
+  BOOTSTRAP_TOKEN: string;
+  FIRE_COUNSEL_API_BASE_URL: string;
+  FIRE_COUNSEL_API_SECRET: string;
+  FIRE_COUNSEL_INTAKE_PATH?: string;
+  GMAIL_SENDER?: string;
+  GMAIL_NOTIFY_TO?: string;
+  GMAIL_OAUTH_CLIENT_ID?: string;
+  GMAIL_OAUTH_CLIENT_SECRET?: string;
+  GMAIL_OAUTH_REFRESH_TOKEN?: string;
+  GOOGLE_SERVICE_ACCOUNT_JSON?: string;
+  GOOGLE_DRIVE_FOLDER_IDS?: string;
+  MAX_DOCUMENT_MB?: string;
+  MAX_DOCUMENT_PAGES?: string;
+  APP_ENV?: string;
+  MOCK_PROVIDERS?: string;
+  ALLOWED_ORIGINS?: string;
+  DEMO_MODE?: string;
+  DOCUMENTS: R2Bucket;
+  DOCUMENT_QUEUE: Queue<ProcessingMessage>;
+  ASSETS?: Fetcher;
+  DB?: unknown;
+};
+
+export type ProcessingMessage = {
+  documentId: string;
+  attempt: number;
+  requestedAt: string;
+};
+
+export type WorkerContext = { Bindings: EngineBindings };

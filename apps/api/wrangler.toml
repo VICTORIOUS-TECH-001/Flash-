@@ -1,0 +1,46 @@
+name = "fire-counsel-document-engine"
+main = "src/worker.ts"
+compatibility_date = "2026-12-12"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "../../dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/health"]
+
+[dev]
+ip = "0.0.0.0"
+port = 8787
+
+[[r2_buckets]]
+binding = "DOCUMENTS"
+bucket_name = "fire-counsel-engine-documents"
+preview_bucket_name = "fire-counsel-engine-documents-preview"
+
+[[queues.producers]]
+binding = "DOCUMENT_QUEUE"
+queue = "fire-counsel-document-jobs"
+
+[[queues.consumers]]
+queue = "fire-counsel-document-jobs"
+max_batch_size = 2
+max_retries = 4
+retry_delay = 30
+dead_letter_queue = "fire-counsel-document-jobs-dlq"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+APP_ENV = "production"
+MAX_DOCUMENT_MB = "20"
+MAX_DOCUMENT_PAGES = "200"
+ALLOWED_ORIGINS = "http://localhost:5173"
+FIRE_COUNSEL_INTAKE_PATH = "/api/v1/admin/engine-submissions"
+
+# Set secrets with `wrangler secret put` (never place values here):
+# DATABASE_URL, SESSION_SECRET, CREDENTIAL_ENCRYPTION_KEY, BOOTSTRAP_TOKEN,
+# FIRE_COUNSEL_API_BASE_URL, FIRE_COUNSEL_API_SECRET, GOOGLE_SERVICE_ACCOUNT_JSON,
+# GOOGLE_DRIVE_FOLDER_IDS, GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET,
+# GOOGLE_OAUTH_REFRESH_TOKEN, GMAIL_SENDER, GMAIL_NOTIFY_TO
