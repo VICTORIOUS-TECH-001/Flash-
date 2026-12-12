@@ -8,7 +8,7 @@ import { currentUser, createSession, destroySession, requireEngineAdmin, setSess
 import { derivePassword, hashPassword, hashToken, randomToken, safeEqual } from '../auth/crypto';
 import { recordEvent } from '../services/events';
 import { rateLimit, clientKey } from '../utils/ratelimit';
-import { ApiError } from '../utils/errors';
+import { ApiError, safeErrorDiagnostics } from '../utils/errors';
 
 export const authRoutes = new Hono<WorkerContext>();
 const bootstrapSchema = z.object({ email: z.email().max(254), displayName: z.string().trim().min(2).max(100), password: z.string().min(12).max(200) });
