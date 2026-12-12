@@ -32,7 +32,7 @@ export async function processDocumentMessage(message: ProcessingMessage, env: En
   const warnings = [...document.warnings];
   const configuredProviders = await db.select({ id: providerSettings.id, allowPaid: providerSettings.allowPaid }).from(providerSettings).where(eq(providerSettings.enabled, true));
   const provider = configuredProviders.find((item) => item.allowPaid);
-  const mockEnabled = env.APP_ENV === 'development' && env.MOCK_PROVIDERS === 'true';
+  const mockEnabled = (env.APP_ENV === 'development' || env.APP_ENV === 'test') && env.MOCK_PROVIDERS === 'true';
 
   if ((!provider || !env.CREDENTIAL_ENCRYPTION_KEY) && !mockEnabled) {
     const unavailableReason = !env.CREDENTIAL_ENCRYPTION_KEY

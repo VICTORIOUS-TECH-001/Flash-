@@ -7,6 +7,7 @@ This is an isolated engine service. Do not configure Fire Counsel's production d
 - `npm run dev` serves the UI. Set `VITE_DEMO_MODE=true` only when intentionally using the local synthetic-data demo.
 - `npm run dev:worker` serves the Worker on port 8787 with `APP_ENV=development`; its Vite proxy uses relative `/api` and `/health` paths.
 - For API-backed local testing, configure disposable engine-only bindings in Wrangler local secrets and a disposable Neon database. Never copy real student documents, Fire Counsel keys, or production credentials into the local environment.
+- `npm test` exercises the Worker lifecycle with in-memory PGlite and synthetic R2, queue, provider, and Fire Counsel adapters; it does not call external services or require credentials.
 
 ## Before any deployment (requires separate explicit authorization)
 
