@@ -17,6 +17,7 @@ async function makeDatabase(migrated: boolean) {
   const env = {
     APP_ENV: 'test',
     DATABASE_URL: 'pglite://in-memory-only',
+    BOOTSTRAP_TOKEN: 'synthetic-bootstrap-token-not-for-production',
     DB: drizzle(pg, { schema }),
   } as unknown as EngineBindings;
   return { pg, env };
@@ -50,6 +51,37 @@ describe('runtime database readiness and diagnostics', () => {
     } finally {
       await pg.close();
     }
+  });
+
+  it('exposes bootstrap readiness only when the token is present and the DB can persist the initial account', async () => {
+    const { pg, env } = await makeDatabase(true);
+    try {
+      const app = createApp();
+      const ready = await app.request('/api/auth/setup-status', {}, env);
+      expect(ready.status).toBe(200);
+      expect(await ready.json()).toMatchObject({ data: { bootstrapAvailable: true, blocker: null } });
+
+      env.BOOTSTRAP_TOKEN = '';
+      const missingToken = await app.request('/api/auth/setup-status', {}, env);
+      expect(await missingToken.json()).toMatchObject({ data: { bootstrapAvailable: false, blocker: 'bootstrap_token_missing' } });
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it('blocks bootstrap when the Worker database role cannot persist setup records', async () => {
+    const env = {
+      APP_ENV: 'test',
+      DATABASE_URL: 'pglite://permission-check',
+      BOOTSTRAP_TOKEN: 'synthetic-bootstrap-token-not-for-production',
+      DB: {
+        select: () => ({ from: () => ({ limit: async () => [] }) }),
+        execute: async () => ({ rows: [{ can_insert_user: false, can_insert_session: true, can_insert_event: true }] }),
+      },
+    } as unknown as EngineBindings;
+    const response = await createApp().request('/api/auth/setup-status', {}, env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ data: { bootstrapAvailable: false, blocker: 'database_write_permissions_missing' } });
   });
 
   it('adds a reference id and safe error metadata for failed API requests', async () => {

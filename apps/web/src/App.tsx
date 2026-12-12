@@ -96,7 +96,13 @@ export default function App() {
     let alive = true;
     api.health().then(() => { if (alive) setConnected(true); }).catch(() => { if (alive) setConnected(false); });
     api.setupStatus().then((status) => {
-      if (alive) { setBootstrapAvailable(status.bootstrapAvailable); setSetupStatusError(''); }
+      if (!alive) return;
+      setBootstrapAvailable(status.bootstrapAvailable);
+      setSetupStatusError(status.blocker === 'bootstrap_token_missing'
+        ? 'First-admin setup is locked: configure BOOTSTRAP_TOKEN as a Production Worker secret.'
+        : status.blocker === 'database_write_permissions_missing'
+          ? 'First-admin setup is locked: the Worker database role needs INSERT access to engine_users, engine_sessions, and engine_document_events.'
+          : '');
     }).catch((error) => {
       if (alive) setSetupStatusError(error instanceof Error ? error.message : 'Engine setup status could not be checked.');
     });

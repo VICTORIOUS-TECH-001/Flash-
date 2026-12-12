@@ -23,8 +23,8 @@ export const api = {
   async health(): Promise<{ status: string; configured: Record<string, boolean> }> {
     return request('/health');
   },
-  async setupStatus(): Promise<{ bootstrapAvailable: boolean }> {
-    const result = await request<{ data: { bootstrapAvailable: boolean } }>('/api/auth/setup-status');
+  async setupStatus(): Promise<{ bootstrapAvailable: boolean; blocker: 'already_initialized' | 'bootstrap_token_missing' | 'database_write_permissions_missing' | null }> {
+    const result = await request<{ data: { bootstrapAvailable: boolean; blocker: 'already_initialized' | 'bootstrap_token_missing' | 'database_write_permissions_missing' | null } }>('/api/auth/setup-status');
     return result.data;
   },
   async bootstrap(input: { email: string; displayName: string; password: string; token: string }): Promise<EngineUser> {
