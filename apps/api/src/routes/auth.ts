@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { WorkerContext } from '../env';
@@ -21,8 +21,25 @@ function publicUser(user: { id: string; email: string; displayName: string; role
 }
 
 authRoutes.get('/setup-status', async (c) => {
-  const users = await getDatabase(c.env).select({ id: engineUsers.id }).from(engineUsers).limit(1);
-  return c.json({ data: { bootstrapAvailable: Boolean(c.env.BOOTSTRAP_TOKEN?.trim()) && users.length === 0 } });
+  const tokenConfigured = Boolean(c.env.BOOTSTRAP_TOKEN?.trim());
+  const db = getDatabase(c.env);
+  const users = await db.select({ id: engineUsers.id }).from(engineUsers).limit(1);
+  if (users.length) return c.json({ data: { bootstrapAvailable: false, blocker: 'already_initialized' as const } });
+  if (!tokenConfigured) return c.json({ data: { bootstrapAvailable: false, blocker: 'bootstrap_token_missing' as const } });
+
+  // Read-only permission preflight: avoid showing a setup form that cannot persist
+  // the administrator, audit event, and first session with the Worker DB role.
+  const result = await db.execute(sql`SELECT
+    has_table_privilege(current_user, 'public.engine_users', 'INSERT') AS can_insert_user,
+    has_table_privilege(current_user, 'public.engine_sessions', 'INSERT') AS can_insert_session,
+    has_table_privilege(current_user, 'public.engine_document_events', 'INSERT') AS can_insert_event
+  `);
+  const access = result.rows[0] as { can_insert_user?: boolean; can_insert_session?: boolean; can_insert_event?: boolean } | undefined;
+  const canPersistBootstrap = Boolean(access?.can_insert_user && access.can_insert_session && access.can_insert_event);
+  return c.json({ data: {
+    bootstrapAvailable: canPersistBootstrap,
+    blocker: canPersistBootstrap ? null : 'database_write_permissions_missing' as const,
+  } });
 });
 
 // One-time, secret-protected first administrator setup; it closes after the first account.
