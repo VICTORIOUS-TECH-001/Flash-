@@ -45,7 +45,16 @@ function statusClass(status: DocumentStatus) {
   return 'status-processing';
 }
 
-function timeAgo(value: string) { return value; }
+function timeAgo(value: string) {
+  const then = new Date(value).getTime();
+  if (Number.isNaN(then)) return value;
+  const minutes = Math.floor((Date.now() - then) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
 export default function App() {
   const [documents, setDocuments] = useState<EngineDocument[]>(demoMode ? demoDocuments : []);
@@ -356,7 +365,7 @@ await api.uploadPages(created.id, batch);
         <div className="sidebar-bottom">
           <div className="sidebar-security"><ShieldCheck size={16} /><span>Private review workspace</span></div>
           <div className="user-mini">
-            <div className="avatar">{user?.name.split(' ').map((part) => part[0]).slice(0, 2).join('') || 'FC'}</div>
+            <div className="avatar">{user?.name ? user.name.split(' ').map((part) => part[0]).slice(0, 2).join('') : 'FC'}</div>
             <div className="user-mini-copy"><strong>{user?.name || 'Engine admin'}</strong><span>{roleName(user?.role)}</span></div>
             <button className="icon-button logout-button" aria-label="Sign out" onClick={() => void handleLogout()}><LogOut size={16} /></button>
           </div>

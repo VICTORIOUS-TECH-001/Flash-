@@ -13,8 +13,12 @@ export function createApp() {
   const app = new Hono<WorkerContext>();
   app.use('/api/*', async (c, next) => {
     const origins = (c.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    // When no explicit allow-list is configured we emit no CORS headers at all, so the
+    // API refuses cross-origin access by default. Never reflect the request Origin:
+    // doing so with `credentials: true` would turn the API into an open CORS proxy.
+    if (!origins.length) return next();
     const middleware = cors({
-      origin: origins.length ? origins : (c.req.header('Origin') || '*'),
+      origin: origins,
       allowHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Fire-Counsel-Signature', 'X-Fire-Counsel-Timestamp'],
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       credentials: true,

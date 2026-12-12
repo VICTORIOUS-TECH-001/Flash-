@@ -1,3 +1,4 @@
+import { bytesToBase64 } from '../utils/base64';
 import type { EngineBindings } from '../env';
 
 let cachedAccessToken: { value: string; expiresAt: number } | null = null;
@@ -28,7 +29,7 @@ export async function sendGmailNotice(env: EngineBindings, input: { to: string; 
     `From: ${from}`, `To: ${input.to}`, `Subject: ${input.subject}`,
     'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.text,
   ].join('\r\n');
-  const encoded = btoa(unescape(encodeURIComponent(rawMessage))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  const encoded = bytesToBase64(new TextEncoder().encode(rawMessage)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
   const response = await fetchImpl('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ raw: encoded }), redirect: 'error', signal: AbortSignal.timeout(8_000),

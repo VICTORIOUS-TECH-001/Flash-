@@ -3,13 +3,13 @@ import type { EngineBindings, ProcessingMessage } from '../env';
 import { getDatabase } from '../db/client';
 import { documents, documentPages, providerSettings } from '../db/schema';
 import { randomToken } from '../auth/crypto';
+import { bytesToBase64 } from '../utils/base64';
 import { recordEvent } from './events';
 import { comparePage, makeQualityReport } from '../documents/quality';
 import { verifyPage } from '../providers/router';
 
 const PAGES_PER_JOB = 3;
 const LEASE_MS = 240_000;
-function base64(bytes: Uint8Array) { return btoa(String.fromCharCode(...bytes)); }
 
 /** A job handles only a few pages per queue delivery. Each page write is a durable
  * checkpoint, so a later provider failure does not repeat completed OCR/model calls. */
@@ -57,7 +57,7 @@ export async function processDocumentMessage(message: ProcessingMessage, env: En
     let imageBase64: string | undefined;
     if (page.imageStorageKey) {
       const image = await env.DOCUMENTS.get(page.imageStorageKey);
-      if (image) imageBase64 = base64(new Uint8Array(await image.arrayBuffer()));
+      if (image) imageBase64 = bytesToBase64(new Uint8Array(await image.arrayBuffer()));
     }
     if (!page.rawText.trim() && !imageBase64) {
       const pageFlags = [...new Set([...page.flags, 'Page has no readable text or preview image. Check the source file.'])];
