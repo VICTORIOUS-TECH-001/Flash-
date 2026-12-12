@@ -7,7 +7,7 @@ import { documents, documentPages, documentEvents, deliveryReceipts, transcripti
 import { requireEngineAdmin, requireUser } from '../auth/session';
 import { randomToken } from '../auth/crypto';
 import { recordEvent } from '../services/events';
-import { validateDocumentFile, validatePageUpload, MAX_PAGES, MAX_TEXT_CHARS } from '../documents/file-validation';
+import { validateDocumentFile, validatePageUpload, MAX_TEXT_CHARS } from '../documents/file-validation';
 import { submitToFireCounsel, type EngineSubmission } from '../integrations/fire-counsel';
 import { sendGmailNotice } from '../integrations/gmail';
 import { ApiError } from '../utils/errors';
@@ -98,6 +98,13 @@ documentRoutes.post('/', async (c) => {
     await recordEvent(db, { documentId: id, actorId: actor.id, eventType: 'document_uploaded', message: 'Source document received through the engine website.', details: { category: category.data, sha256: checked.sha256, sizeBytes: checked.size } });
   } catch (error) {
     await c.env.DOCUMENTS.delete(key).catch(() => {});
+    // The sha256 column is UNIQUE, so a concurrent upload of the same file surfaces
+    // here as a unique-violation. Surface it as the same 409 the pre-check returns.
+    const isDuplicate = error instanceof Error && (
+      (error as { code?: unknown }).code === '23505'
+      || /unique|duplicate/i.test(error.message)
+    );
+    if (isDuplicate) throw new ApiError(409, 'duplicate_document', 'This exact source file is already in the engine. Check the existing review item.');
     throw error;
   }
   if (c.env.GMAIL_NOTIFY_TO) void sendGmailNotice(c.env, { to: c.env.GMAIL_NOTIFY_TO, subject: 'Fire Counsel document engine: new file received', text: `A document was received for engine review.\n\nTitle: ${title}\nCategory: ${category.data}\nSource: Website upload\nDocument ID: ${id}\n\nSign in to the private document engine to review it.` }).catch(() => false);
@@ -161,7 +168,8 @@ documentRoutes.post('/:id/pages', async (c) => {
   const { db, row } = await loadDocument(c.env, c.req.param('id'));
   if (row.status !== 'uploaded') throw new ApiError(409, 'document_locked', 'Page data can only be added before processing starts.');
   const parsed = await c.req.json().catch(() => null) as { pages?: unknown } | null;
-  const pages = validatePageUpload(parsed?.pages);
+  const maxPages = Math.min(Math.max(Number(c.env.MAX_DOCUMENT_PAGES) || 200, 1), 200);
+  const pages = validatePageUpload(parsed?.pages, maxPages);
   const stored = [] as Array<{ pageNumber: number; rawText: string; verifiedText: string; imageStorageKey: string | null; confidence: null; flags: string[]; verificationStatus: string; updatedAt: Date }>;
   for (const page of pages) {
     let imageStorageKey: string | null = null;
@@ -182,9 +190,10 @@ documentRoutes.post('/:id/pages', async (c) => {
 
 documentRoutes.post('/:id/complete-upload', async (c) => {
   const actor = await requireUser(c);
-  const expectedSchema = z.object({ pageCount: z.number().int().min(1).max(MAX_PAGES) });
+  const maxPages = Math.min(Math.max(Number(c.env.MAX_DOCUMENT_PAGES) || 200, 1), 200);
+  const expectedSchema = z.object({ pageCount: z.number().int().min(1).max(maxPages) });
   const input = expectedSchema.safeParse(await c.req.json().catch(() => null));
-  if (!input.success) throw new ApiError(400, 'page_count_invalid', `Page count must be between 1 and ${MAX_PAGES}.`);
+  if (!input.success) throw new ApiError(400, 'page_count_invalid', `Page count must be between 1 and ${maxPages}.`);
   const { db, row } = await loadDocument(c.env, c.req.param('id'));
   if (row.status !== 'uploaded') throw new ApiError(409, 'document_not_uploading', 'This document is no longer accepting page data.');
   const pages = await db.select({ pageNumber: documentPages.pageNumber, rawText: documentPages.rawText }).from(documentPages).where(eq(documentPages.documentId, row.id)).orderBy(asc(documentPages.pageNumber));
@@ -205,8 +214,9 @@ documentRoutes.put('/:id/transcription', async (c) => {
   if (!parsed.success || !parsed.data.text.trim()) throw new ApiError(400, 'transcription_invalid', 'Enter a non-empty transcription within the two million character limit.');
   const { db, row, pages: existingPages } = await loadDocument(c.env, c.req.param('id'));
   if (!['needs_review', 'failed'].includes(row.status)) throw new ApiError(409, 'document_not_editable', 'Only documents waiting for review can be edited.');
+  const maxPages = Math.min(Math.max(Number(c.env.MAX_DOCUMENT_PAGES) || 200, 1), 200);
   const updatedPages = parsePageMarker(parsed.data.text);
-  if (updatedPages.length > MAX_PAGES || new Set(updatedPages.map((page) => page.pageNumber)).size !== updatedPages.length) throw new ApiError(400, 'page_markers_invalid', 'Page markers must be unique and within the 200-page limit.');
+  if (updatedPages.length > maxPages || new Set(updatedPages.map((page) => page.pageNumber)).size !== updatedPages.length) throw new ApiError(400, 'page_markers_invalid', `Page markers must be unique and within the ${maxPages}-page limit.`);
   const current = new Map(existingPages.map((page) => [page.pageNumber, page]));
   for (const page of updatedPages) {
     const previous = current.get(page.pageNumber);

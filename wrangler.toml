@@ -50,7 +50,6 @@ persist = true
 APP_ENV = "production"
 MAX_DOCUMENT_MB = "20"
 MAX_DOCUMENT_PAGES = "200"
-ALLOWED_ORIGINS = "http://localhost:5173"
 FIRE_COUNSEL_INTAKE_PATH = "/api/v1/admin/engine-submissions"
 
 # Set secrets with `wrangler secret put` (never place values here):

@@ -1,3 +1,4 @@
+import { bytesToBase64 } from '../utils/base64';
 import { ApiError } from '../utils/errors';
 
 const encoder = new TextEncoder();
@@ -22,7 +23,7 @@ export async function encryptSecret(plaintext: string, secret: string): Promise<
   if (!secret) throw new ApiError(503, 'encryption_key_missing', 'Engine credential encryption is not configured.');
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: toArrayBuffer(iv) }, await keyFor(secret), toArrayBuffer(encoder.encode(plaintext)));
-  return [btoa(String.fromCharCode(...iv)), btoa(String.fromCharCode(...new Uint8Array(ciphertext)))].join('.');
+  return [bytesToBase64(iv), bytesToBase64(new Uint8Array(ciphertext))].join('.');
 }
 
 export async function decryptSecret(payload: string, secret: string): Promise<string> {
