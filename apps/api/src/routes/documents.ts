@@ -291,7 +291,8 @@ documentRoutes.post('/:id/approve', async (c) => {
       qualityReport: row.qualityReport,
       engineApproval: { userId: admin.id, approvedAt: now.toISOString(), receiptId: deliveryId },
     };
-    const receipt = await submitToFireCounsel(c.env, payload, originalBytes);
+    const fetchImpl = c.env.APP_ENV === 'test' && c.env.MOCK_FIRE_COUNSEL === 'true' && c.env.TEST_FETCH ? c.env.TEST_FETCH : fetch;
+    const receipt = await submitToFireCounsel(c.env, payload, originalBytes, fetchImpl);
     await db.update(documents).set({ status: 'sent_to_counsel', fireCounselSubmissionId: receipt.submissionId, updatedAt: new Date() }).where(eq(documents.id, row.id));
     await db.update(deliveryReceipts).set({ status: 'received', fireCounselId: receipt.submissionId, safeMessage: 'Fire Counsel returned a durable pending-review receipt.', acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, deliveryId));
     await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_received', message: 'Fire Counsel durably received the submission for its separate administrator review.', details: { submissionId: receipt.submissionId } });
@@ -327,7 +328,8 @@ documentRoutes.post('/:id/retry-handoff', async (c) => {
     metadata: { ...row.metadata, subject: row.subject, level: row.level }, warnings: [...new Set([...row.warnings, ...pages.flatMap((page) => page.flags)])],
     qualityReport: row.qualityReport, engineApproval: { userId: row.engineApprovedBy, approvedAt: row.engineApprovedAt.toISOString(), receiptId: row.deliveryId },
   };
-  const receipt = await submitToFireCounsel(c.env, payload, originalBytes);
+  const fetchImpl = c.env.APP_ENV === 'test' && c.env.MOCK_FIRE_COUNSEL === 'true' && c.env.TEST_FETCH ? c.env.TEST_FETCH : fetch;
+  const receipt = await submitToFireCounsel(c.env, payload, originalBytes, fetchImpl);
   await db.update(documents).set({ status: 'sent_to_counsel', fireCounselSubmissionId: receipt.submissionId, updatedAt: new Date() }).where(eq(documents.id, row.id));
   await db.update(deliveryReceipts).set({ status: 'received', fireCounselId: receipt.submissionId, safeMessage: 'Fire Counsel returned a durable pending-review receipt.', acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, row.deliveryId));
   await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_handoff_retried', message: 'Fire Counsel delivery retry received a durable receipt.' });

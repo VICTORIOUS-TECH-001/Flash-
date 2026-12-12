@@ -17,6 +17,8 @@ export type EngineBindings = {
   MAX_DOCUMENT_PAGES?: string;
   APP_ENV?: string;
   MOCK_PROVIDERS?: string;
+  MOCK_FIRE_COUNSEL?: string;
+  TEST_FETCH?: typeof fetch;
   ALLOWED_ORIGINS?: string;
   DEMO_MODE?: string;
   DOCUMENTS: R2Bucket;

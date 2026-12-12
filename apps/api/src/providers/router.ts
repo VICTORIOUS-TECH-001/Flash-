@@ -83,7 +83,7 @@ async function invokeProvider(row: ProviderRow, secret: string, page: PageEviden
 }
 
 export async function verifyPage(env: EngineBindings, page: PageEvidence, fetchImpl: Fetcher = fetch): Promise<VerifiedPage> {
-  if (env.APP_ENV === 'development' && env.MOCK_PROVIDERS === 'true') {
+  if ((env.APP_ENV === 'development' || env.APP_ENV === 'test') && env.MOCK_PROVIDERS === 'true') {
     return { transcription: page.rawText, confidence: null, flags: [page.rawText.trim() ? 'Development mock only: no model or OCR was called; compare this page against the original.' : 'Development mock cannot read a scanned page; enter a human-verified transcription.'], provider: 'mock', model: 'copy-source-text-only' };
   }
   if (!env.CREDENTIAL_ENCRYPTION_KEY) throw new ApiError(503, 'provider_not_configured', 'No engine-owned document AI provider is configured.');
