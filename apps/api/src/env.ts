@@ -1,10 +1,9 @@
 export type EngineBindings = {
-  DATABASE_URL: string;
-  SESSION_SECRET: string;
-  CREDENTIAL_ENCRYPTION_KEY: string;
-  BOOTSTRAP_TOKEN: string;
-  FIRE_COUNSEL_API_BASE_URL: string;
-  FIRE_COUNSEL_API_SECRET: string;
+  DATABASE_URL?: string;
+  CREDENTIAL_ENCRYPTION_KEY?: string;
+  BOOTSTRAP_TOKEN?: string;
+  FIRE_COUNSEL_API_BASE_URL?: string;
+  FIRE_COUNSEL_API_SECRET?: string;
   FIRE_COUNSEL_INTAKE_PATH?: string;
   GMAIL_SENDER?: string;
   GMAIL_NOTIFY_TO?: string;

@@ -10,10 +10,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...init?.headers },
   });
-  const body = await response.json().catch(() => ({})) as { error?: { message?: string } | string };
+  const body = await response.json().catch(() => ({})) as { error?: { message?: string } | string; requestId?: string };
   if (!response.ok) {
     const message = typeof body.error === 'string' ? body.error : body.error?.message;
-    throw new Error(message || `Request failed (${response.status})`);
+    const requestId = body.requestId || response.headers.get('X-Request-Id');
+    throw new Error(`${message || `Request failed (${response.status})`}${requestId ? ` (Reference: ${requestId})` : ''}`);
   }
   return body as T;
 }
