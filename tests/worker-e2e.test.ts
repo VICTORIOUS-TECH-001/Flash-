@@ -107,6 +107,14 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     expect(complete.status).toBe(202);
     expect(queued).toHaveLength(1);
 
+    // A second complete-upload must not enqueue a second job or report success.
+    const repeatComplete = await app.request(`/api/documents/${documentId}/complete-upload`, {
+      method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageCount: 1 }),
+    }, env);
+    expect(repeatComplete.status).toBe(409);
+    expect(queued).toHaveLength(1);
+
     await processDocumentMessage(queued[0], env);
     const review = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: adminCookie } }, env);
     expect(review.status).toBe(200);
@@ -129,6 +137,15 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     }, env);
     expect(accepted.status).toBe(201);
     const editorCookie = cookieFrom(accepted);
+
+    // A saved transcription may not silently drop or invent a page marker: that would
+    // leave the review screen showing text the database does not have.
+    const mismatched = await app.request(`/api/documents/${documentId}/transcription`, {
+      method: 'PUT', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '[Page 2]\nWrong page marker set for a one-page document.' }),
+    }, env);
+    expect(mismatched.status).toBe(422);
+    expect(await mismatched.json()).toMatchObject({ error: { code: 'page_markers_mismatch' } });
 
     const correction = await app.request(`/api/documents/${documentId}/transcription`, {
       method: 'PUT', headers: { Cookie: editorCookie, 'Content-Type': 'application/json' },
@@ -162,12 +179,36 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     }, env);
     expect(callback.status).toBe(200);
     const finalDocument = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: adminCookie } }, env);
-    const finalData = (await finalDocument.json() as { data: { status: string; revisions: Array<{ oldText: string; newText: string; actorId: string }> } }).data;
+    const finalData = (await finalDocument.json() as { data: { status: string; qualityReport: { exactSourceTextMatch: boolean }; revisions: Array<{ oldText: string; newText: string; actorId: string }> } }).data;
     expect(finalData.status).toBe('counsel_approved');
     expect(finalData.revisions).toHaveLength(1);
     expect(finalData.revisions[0].oldText).toContain(pageText);
     expect(finalData.revisions[0].newText).toContain('Corrected synthetic text');
     expect(finalData.revisions[0].actorId).not.toBe(admin.id);
+    // The quality report is recomputed on save, so approval sends the corrected text,
+    // not the pre-edit "exact match" report produced during processing.
+    expect(finalData.qualityReport.exactSourceTextMatch).toBe(false);
+
+    // A signed callback may be replayed or arrive out of order: it must be
+    // acknowledged without regressing the published decision or re-running a retry.
+    const deliveryFailedBody = JSON.stringify({ documentId, submissionId: 'fc-synthetic-receipt-1', status: 'delivery_failed', occurredAt: new Date().toISOString() });
+    const deliveryFailedTimestamp = Math.floor(Date.now() / 1000).toString();
+    const deliveryFailed = await app.request('/api/integrations/fire-counsel/callback', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fire-Counsel-Timestamp': deliveryFailedTimestamp, 'X-Fire-Counsel-Signature': await signCallback(env.FIRE_COUNSEL_API_SECRET!, deliveryFailedTimestamp, deliveryFailedBody) }, body: deliveryFailedBody,
+    }, env);
+    expect(deliveryFailed.status).toBe(200);
+    expect((await deliveryFailed.json() as { data: Record<string, unknown> }).data).toMatchObject({ acknowledged: true, ignored: true, status: 'counsel_approved' });
+
+    const duplicatePublishedBody = JSON.stringify({ documentId, submissionId: 'fc-synthetic-receipt-1', status: 'published', occurredAt: new Date().toISOString() });
+    const duplicateTimestamp = Math.floor(Date.now() / 1000).toString();
+    const duplicate = await app.request('/api/integrations/fire-counsel/callback', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fire-Counsel-Timestamp': duplicateTimestamp, 'X-Fire-Counsel-Signature': await signCallback(env.FIRE_COUNSEL_API_SECRET!, duplicateTimestamp, duplicatePublishedBody) }, body: duplicatePublishedBody,
+    }, env);
+    expect(duplicate.status).toBe(200);
+    expect((await duplicate.json() as { data: Record<string, unknown> }).data).toMatchObject({ acknowledged: true, duplicate: true, status: 'counsel_approved' });
+
+    const unchanged = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: adminCookie } }, env);
+    expect((await unchanged.json() as { data: { status: string } }).data.status).toBe('counsel_approved');
   });
 
   it('processes a large scanned-page preview without argument-limit failures', async () => {

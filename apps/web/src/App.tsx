@@ -159,6 +159,19 @@ export default function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
+  // Panels navigate by dispatching custom events; without these listeners the
+  // "Analytics", "View all" and library "Upload" controls silently did nothing.
+  useEffect(() => {
+    const events = ['engine-nav-analytics', 'engine-nav-queue', 'engine-open-upload'];
+    const navigate = (event: Event) => {
+      if (event.type === 'engine-nav-analytics') setSection('analytics');
+      else if (event.type === 'engine-nav-queue') setSection('queue');
+      else if (event.type === 'engine-open-upload') setUploadOpen(true);
+    };
+    for (const name of events) window.addEventListener(name, navigate);
+    return () => { for (const name of events) window.removeEventListener(name, navigate); };
+  }, []);
+
   const isAdmin = user?.role === 'engine_admin';
   const pageData = selected?.pages.find((item) => item.pageNumber === page) || selected?.pages[0];
   const menuLabel = section === 'dashboard' ? 'Dashboard' : navigation.find((item) => item.id === section)?.label || section;

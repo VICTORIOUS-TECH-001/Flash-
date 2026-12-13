@@ -30,7 +30,7 @@ export async function processDocumentMessage(message: ProcessingMessage, env: En
   const pages = await db.select().from(documentPages).where(eq(documentPages.documentId, document.id)).orderBy(asc(documentPages.pageNumber));
   const expectedPageCount = document.pageCount || pages.length;
   const warnings = [...document.warnings];
-  const configuredProviders = await db.select({ id: providerSettings.id, allowPaid: providerSettings.allowPaid }).from(providerSettings).where(eq(providerSettings.enabled, true));
+  const configuredProviders = await db.select({ id: providerSettings.id, allowPaid: providerSettings.allowPaid }).from(providerSettings).where(eq(providerSettings.enabled, true)).orderBy(asc(providerSettings.priority));
   const provider = configuredProviders.find((item) => item.allowPaid);
   const mockEnabled = (env.APP_ENV === 'development' || env.APP_ENV === 'test') && env.MOCK_PROVIDERS === 'true';
 
