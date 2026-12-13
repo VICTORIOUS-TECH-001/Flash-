@@ -23,10 +23,12 @@ async function accessToken(env: EngineBindings, fetchImpl: typeof fetch): Promis
 /** Gmail API uses HTTPS; Cloudflare Workers do not connect directly to SMTP. */
 export async function sendGmailNotice(env: EngineBindings, input: { to: string; subject: string; text: string }, fetchImpl: typeof fetch = fetch): Promise<boolean> {
   const token = await accessToken(env, fetchImpl);
-  const from = env.GMAIL_SENDER;
-  if (!token || !from) return false;
+  const from = env.GMAIL_SENDER?.trim();
+  const to = input.to.trim();
+  const safeHeader = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
+  if (!token || !from || /[\r\n]/.test(from) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) || /[\r\n]/.test(input.subject)) return false;
   const rawMessage = [
-    `From: ${from}`, `To: ${input.to}`, `Subject: ${input.subject}`,
+    `From: ${safeHeader(from)}`, `To: ${to}`, `Subject: ${safeHeader(input.subject)}`,
     'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', input.text,
   ].join('\r\n');
   const encoded = bytesToBase64(new TextEncoder().encode(rawMessage)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');

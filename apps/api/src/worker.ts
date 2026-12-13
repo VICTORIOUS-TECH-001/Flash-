@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import { recordEvent } from './services/events';
 import { purgeExpiredSessions, recoverStaleJobs } from './services/recovery';
 import { safeErrorDiagnostics } from './utils/errors';
+import { notifyEngineAdmins } from './integrations/notifications';
 
 const app = createApp();
 
@@ -16,7 +17,14 @@ export default {
   async queue(batch: MessageBatch<ProcessingMessage>, env: EngineBindings, _ctx: ExecutionContext) {
     for (const message of batch.messages) {
       try {
-        await processDocumentMessage(message.body, env);
+        const reachedReview = await processDocumentMessage(message.body, env);
+        if (reachedReview) {
+          const db = getDatabase(env);
+          const [completed] = await db.select({ title: documents.title, status: documents.status, source: documents.source }).from(documents).where(eq(documents.id, message.body.documentId)).limit(1);
+          if (completed?.status === 'needs_review') {
+            await notifyEngineAdmins(env, 'review_ready', { title: completed.title, documentId: message.body.documentId, status: completed.status, source: completed.source === 'google_drive' ? 'Google Drive' : 'Website' });
+          }
+        }
         message.ack();
       } catch (error) {
         // Release the processing lease so the queue's own retry (or the scheduled
@@ -33,6 +41,8 @@ export default {
           const db = getDatabase(env);
           await db.update(documents).set({ status: 'failed', lastErrorCode: code, leaseToken: null, leaseUntil: null, updatedAt: new Date() }).where(eq(documents.id, message.body.documentId));
           await recordEvent(db, { documentId: message.body.documentId, eventType: 'processing_failed', message: 'Bounded processing retries were exhausted; a human can inspect and retry this job.', details: { code, attempts: message.attempts } });
+          const [failed] = await db.select({ title: documents.title, source: documents.source }).from(documents).where(eq(documents.id, message.body.documentId)).limit(1);
+          if (failed) await notifyEngineAdmins(env, 'processing_failed', { title: failed.title, documentId: message.body.documentId, status: 'failed', source: failed.source === 'google_drive' ? 'Google Drive' : 'Website', detail: code });
           message.ack();
         } else {
           message.retry({ delaySeconds: Math.min(30 * 2 ** Math.min(message.attempts, 5), 900) });

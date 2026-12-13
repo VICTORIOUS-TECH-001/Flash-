@@ -13,7 +13,7 @@ const LEASE_MS = 240_000;
 
 /** A job handles only a few pages per queue delivery. Each page write is a durable
  * checkpoint, so a later provider failure does not repeat completed OCR/model calls. */
-export async function processDocumentMessage(message: ProcessingMessage, env: EngineBindings): Promise<void> {
+export async function processDocumentMessage(message: ProcessingMessage, env: EngineBindings): Promise<boolean> {
   const db = getDatabase(env);
   const now = new Date();
   const leaseToken = randomToken(18);
@@ -24,9 +24,9 @@ export async function processDocumentMessage(message: ProcessingMessage, env: En
     eq(documents.id, message.documentId),
     or(eq(documents.status, 'queued'), and(eq(documents.status, 'processing'), or(isNull(documents.leaseUntil), lt(documents.leaseUntil, now)))),
   )).returning({ id: documents.id });
-  if (!claimed) return;
+  if (!claimed) return false;
   const [document] = await db.select().from(documents).where(eq(documents.id, message.documentId)).limit(1);
-  if (!document) return;
+  if (!document) return false;
   const pages = await db.select().from(documentPages).where(eq(documentPages.documentId, document.id)).orderBy(asc(documentPages.pageNumber));
   const expectedPageCount = document.pageCount || pages.length;
   const warnings = [...document.warnings];
@@ -46,8 +46,7 @@ export async function processDocumentMessage(message: ProcessingMessage, env: En
       await db.update(documentPages).set({ flags: pageFlags, verificationStatus: page.verifiedText.trim() ? 'human_reviewed' : 'pending', updatedAt: new Date() }).where(and(eq(documentPages.documentId, document.id), eq(documentPages.pageNumber, page.pageNumber)));
     }
     const finalPages = await db.select().from(documentPages).where(eq(documentPages.documentId, document.id)).orderBy(asc(documentPages.pageNumber));
-    await finishForReview(db, document.id, finalPages, expectedPageCount, warnings, leaseToken);
-    return;
+    return finishForReview(db, document.id, finalPages, expectedPageCount, warnings, leaseToken);
   }
 
   if (mockEnabled) warnings.push('Development mock provider used; no paid model or OCR request was made. Human source comparison is still required.');
@@ -76,10 +75,10 @@ export async function processDocumentMessage(message: ProcessingMessage, env: En
   if (more) {
     await db.update(documents).set({ status: 'queued', progress: percent, leaseToken: null, leaseUntil: null, updatedAt: new Date() }).where(and(eq(documents.id, document.id), eq(documents.leaseToken, leaseToken)));
     await env.DOCUMENT_QUEUE.send({ documentId: document.id, attempt: 0, requestedAt: new Date().toISOString() });
-    return;
+    return false;
   }
   const finalPages = await db.select().from(documentPages).where(eq(documentPages.documentId, document.id)).orderBy(asc(documentPages.pageNumber));
-  await finishForReview(db, document.id, finalPages, expectedPageCount, warnings, leaseToken);
+  return finishForReview(db, document.id, finalPages, expectedPageCount, warnings, leaseToken);
 }
 
 
@@ -87,9 +86,10 @@ async function finishForReview(
   db: ReturnType<typeof getDatabase>, documentId: string,
   pages: Array<typeof documentPages.$inferSelect>, expectedPageCount: number,
   warnings: string[], leaseToken: string,
-) {
+): Promise<boolean> {
   const qualityReport = makeQualityReport(pages.map((page) => ({ pageNumber: page.pageNumber, rawText: page.rawText, verifiedText: page.verifiedText, confidence: page.confidence, flags: page.flags })), expectedPageCount);
   const allFlags = [...new Set([...warnings, ...pages.flatMap((page) => page.flags)])];
   const updated = await db.update(documents).set({ status: 'needs_review', progress: 100, warnings: allFlags, qualityReport, lastErrorCode: null, leaseToken: null, leaseUntil: null, updatedAt: new Date() }).where(and(eq(documents.id, documentId), eq(documents.leaseToken, leaseToken))).returning({ id: documents.id });
   if (updated.length) await recordEvent(db, { documentId, eventType: 'processing_completed_review_required', message: 'Processing completed; the complete source is waiting for engine administrator review.', details: { pageCount: pages.length, flaggedPages: pages.filter((page) => page.flags.length).map((page) => page.pageNumber), autoApprovalAllowed: false } });
+  return updated.length > 0;
 }

@@ -10,7 +10,7 @@ import { recordEvent } from '../services/events';
 import { validateDocumentFile, validatePageUpload, MAX_TEXT_CHARS } from '../documents/file-validation';
 import { makeQualityReport } from '../documents/quality';
 import { submitToFireCounsel, type EngineSubmission } from '../integrations/fire-counsel';
-import { sendGmailNotice } from '../integrations/gmail';
+import { notifyEngineAdmins } from '../integrations/notifications';
 import { ApiError } from '../utils/errors';
 
 export const documentRoutes = new Hono<WorkerContext>();
@@ -108,7 +108,7 @@ documentRoutes.post('/', async (c) => {
     if (isDuplicate) throw new ApiError(409, 'duplicate_document', 'This exact source file is already in the engine. Check the existing review item.');
     throw error;
   }
-  if (c.env.GMAIL_NOTIFY_TO) void sendGmailNotice(c.env, { to: c.env.GMAIL_NOTIFY_TO, subject: 'Fire Counsel document engine: new file received', text: `A document was received for engine review.\n\nTitle: ${title}\nCategory: ${category.data}\nSource: Website upload\nDocument ID: ${id}\n\nSign in to the private document engine to review it.` }).catch(() => false);
+  void notifyEngineAdmins(c.env, 'upload_received', { title, documentId: id, status: 'uploaded', source: 'Website upload', detail: `Category: ${category.data}` });
   return c.json({ data: safeDocument({
     id, title, fileName: checked.fileName, mimeType: checked.mimeType, sizeBytes: checked.size,
     sha256: checked.sha256, storageKey: key, category: category.data, source: 'website',
@@ -326,6 +326,7 @@ documentRoutes.post('/:id/approve', async (c) => {
     await db.update(documents).set({ status: 'sent_to_counsel', fireCounselSubmissionId: receipt.submissionId, updatedAt: new Date() }).where(eq(documents.id, row.id));
     await db.update(deliveryReceipts).set({ status: 'received', fireCounselId: receipt.submissionId, safeMessage: 'Fire Counsel returned a durable pending-review receipt.', acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, deliveryId));
     await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_received', message: 'Fire Counsel durably received the submission for its separate administrator review.', details: { submissionId: receipt.submissionId } });
+    void notifyEngineAdmins(c.env, 'fire_counsel_received', { title: row.title, documentId: row.id, status: 'pending_admin_review', source: 'Fire Counsel', detail: `Job ID: ${receipt.submissionId}` });
     // Delete only after the receiving API confirms that original bytes and review data
     // have been durably staged. Keep the audit/transcription data in the engine DB.
     const cleanup = await Promise.allSettled([
@@ -338,6 +339,7 @@ documentRoutes.post('/:id/approve', async (c) => {
     const code = error instanceof ApiError ? error.code : 'fire_counsel_unavailable';
     await db.update(deliveryReceipts).set({ status: 'retryable', responseCode: code, safeMessage: error instanceof ApiError ? error.message : 'Fire Counsel handoff failed; the source remains stored.' }).where(eq(deliveryReceipts.id, deliveryId));
     await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_handoff_failed', message: 'Engine approval is recorded; delivery requires a safe retry.', details: { code } });
+    void notifyEngineAdmins(c.env, 'fire_counsel_failed', { title: row.title, documentId: row.id, status: 'handoff_pending', source: 'Fire Counsel', detail: code });
     return c.json({ data: { documentId: row.id, status: 'handoff_pending', retryable: true }, warning: error instanceof ApiError ? error.message : 'Fire Counsel handoff failed; the original is retained.' }, 202);
   }
 });
@@ -363,6 +365,7 @@ documentRoutes.post('/:id/retry-handoff', async (c) => {
   await db.update(documents).set({ status: 'sent_to_counsel', fireCounselSubmissionId: receipt.submissionId, updatedAt: new Date() }).where(eq(documents.id, row.id));
   await db.update(deliveryReceipts).set({ status: 'received', fireCounselId: receipt.submissionId, safeMessage: 'Fire Counsel returned a durable pending-review receipt.', acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, row.deliveryId));
   await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_handoff_retried', message: 'Fire Counsel delivery retry received a durable receipt.' });
+  void notifyEngineAdmins(c.env, 'fire_counsel_received', { title: row.title, documentId: row.id, status: 'pending_admin_review', source: 'Fire Counsel', detail: `Job ID: ${receipt.submissionId}` });
   const cleanup = await Promise.allSettled([c.env.DOCUMENTS.delete(row.storageKey), ...pages.map((page) => page.imageStorageKey ? c.env.DOCUMENTS.delete(page.imageStorageKey) : Promise.resolve())]);
   if (cleanup.some((result) => result.status === 'rejected')) await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'source_cleanup_pending', message: 'Fire Counsel receipt is durable; one or more temporary source objects remain for later cleanup.' });
   return c.json({ data: { documentId: row.id, status: 'sent_to_counsel', receipt } }, 202);

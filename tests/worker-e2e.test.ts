@@ -59,7 +59,7 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     await pg.exec(migration);
     sourceBucket = makeBucket();
     queued = [];
-    fireCounselFetch = vi.fn(async () => Response.json({ submissionId: 'fc-synthetic-receipt-1', status: 'received', receivedAt: new Date().toISOString() }, { status: 201 }));
+    fireCounselFetch = vi.fn(async () => Response.json({ success: true, accepted: true, status: 'pending_admin_review', job_id: 'fc-synthetic-receipt-1', message: 'Document received successfully.' }, { status: 201 }));
     const db = drizzle(pg, { schema });
     env = {
       APP_ENV: 'test', MOCK_PROVIDERS: 'true', MOCK_FIRE_COUNSEL: 'true',
@@ -67,7 +67,7 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
       CREDENTIAL_ENCRYPTION_KEY: '', ADMIN_PASSWORD: 'synthetic-admin-password-01', ADMIN_SESSION_SECRET: 'synthetic-session-secret-01',
       FIRE_COUNSEL_API_BASE_URL: 'https://fire-counsel.synthetic.invalid',
       FIRE_COUNSEL_API_SECRET: 'synthetic-fire-counsel-signing-secret',
-      FIRE_COUNSEL_INTAKE_PATH: '/api/v1/admin/engine-submissions',
+      FIRE_COUNSEL_INTAKE_PATH: '/api/admin/document-intelligence/jobs',
       MAX_DOCUMENT_MB: '20', MAX_DOCUMENT_PAGES: '200',
       ALLOWED_ORIGINS: 'http://localhost:5173',
       DOCUMENTS: sourceBucket as unknown as R2Bucket,
@@ -165,8 +165,15 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     expect(approved.status).toBe(202);
     const approvalData = (await approved.json() as { data: { status: string; receipt: { status: string; submissionId: string } } }).data;
     expect(approvalData.status).toBe('sent_to_counsel');
-    expect(approvalData.receipt.status).toBe('received');
+    expect(approvalData.receipt.status).toBe('pending_admin_review');
     expect(fireCounselFetch).toHaveBeenCalledTimes(1);
+    const [outgoingUrl, outgoingInit] = fireCounselFetch.mock.calls[0] as unknown as [URL, RequestInit];
+    expect(outgoingUrl.pathname).toBe('/api/admin/document-intelligence/jobs');
+    expect(new Headers(outgoingInit.headers).get('Authorization')).toBe(`Bearer ${env.FIRE_COUNSEL_API_SECRET}`);
+    expect(new Headers(outgoingInit.headers).get('Idempotency-Key')).toBeTruthy();
+    const outbound = JSON.parse(String(outgoingInit.body)) as Record<string, unknown>;
+    expect(outbound.content).toContain('Corrected synthetic text');
+    expect(outbound).not.toHaveProperty('source_file');
     expect(sourceBucket.objects.size).toBe(0); // only removed after the mock durable receipt
 
     const beforeCounsel = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: adminCookie } }, env);
