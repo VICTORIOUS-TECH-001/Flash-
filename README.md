@@ -14,4 +14,4 @@ See [`apps/api/README.md`](apps/api/README.md) for environment, free-tier cost g
 
 ## Current limitations
 
-Google Drive recursive intake is not implemented; the scheduled poller is intentionally a no-op. Provider usage is disabled unless an engine administrator explicitly opens the cost guard; free quotas and monthly spend are not enforced or guaranteed. The Fire Counsel HMAC/idempotency endpoint is a future integration contract, not a deployed destination. No production database, credentials, or services are configured by this repository.
+Google Drive intake is not implemented; the scheduled poller is intentionally a no-op. Provider usage is disabled unless an engine administrator explicitly opens the cost guard; free quotas and monthly spend are not enforced or guaranteed. The Fire Counsel Bearer/idempotency pending-review request is a proposed engine-side contract only; the receiver has not been verified or deployed. The separate status callback still uses timestamped HMAC. No production database, credentials, or services are configured by this repository.
