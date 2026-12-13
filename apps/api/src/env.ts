@@ -8,6 +8,7 @@ export type EngineBindings = {
   FIRE_COUNSEL_INTAKE_PATH?: string;
   GMAIL_SENDER?: string;
   GMAIL_NOTIFY_TO?: string;
+  ENGINE_PUBLIC_URL?: string;
   GMAIL_OAUTH_CLIENT_ID?: string;
   GMAIL_OAUTH_CLIENT_SECRET?: string;
   GMAIL_OAUTH_REFRESH_TOKEN?: string;

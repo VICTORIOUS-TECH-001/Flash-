@@ -5,6 +5,7 @@ import type { WorkerContext } from '../env';
 import { getDatabase } from '../db/client';
 import { deliveryReceipts, documents, type EngineDocumentStatus } from '../db/schema';
 import { recordEvent } from '../services/events';
+import { notifyEngineAdmins } from '../integrations/notifications';
 import { ApiError } from '../utils/errors';
 
 export const integrationRoutes = new Hono<WorkerContext>();
@@ -64,5 +65,6 @@ integrationRoutes.post('/fire-counsel/callback', async (c) => {
   await db.update(documents).set({ status: nextStatus, completedAt: input.status === 'published' ? new Date(input.occurredAt) : null, updatedAt: new Date() }).where(eq(documents.id, row.id));
   await db.update(deliveryReceipts).set({ status: input.status, safeMessage: input.reason?.slice(0, 500) || `Fire Counsel reported ${input.status}.`, acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, row.deliveryId || ''));
   await recordEvent(db, { documentId: row.id, eventType: `fire_counsel_${input.status}`, message: input.status === 'published' ? 'Fire Counsel administrator approved and published the document.' : input.status === 'rejected' ? 'Fire Counsel administrator rejected the submission.' : 'Fire Counsel reported a downstream delivery issue.', details: { submissionId: input.submissionId, reason: input.reason || null, occurredAt: input.occurredAt } });
+  void notifyEngineAdmins(c.env, input.status === 'delivery_failed' ? 'fire_counsel_failed' : 'fire_counsel_decision', { title: row.title, documentId: row.id, status: nextStatus, source: 'Fire Counsel', detail: input.reason });
   return c.json({ data: { documentId: row.id, status: nextStatus, acknowledged: true } });
 });
