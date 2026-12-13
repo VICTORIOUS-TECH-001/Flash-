@@ -56,9 +56,16 @@ authRoutes.post('/login', async (c) => {
   // use the ADMIN_PASSWORD hosting secret (constant-time digest comparison),
   // which is how the seeded row authenticates. Sign-in performs no database
   // writes at all — the session is an HMAC-signed cookie (see auth/session.ts).
-  const stored = safeEqual(await derivePassword(parsed.data.password, user.passwordSalt), user.passwordHash);
-  const valid = stored || (user.role === 'engine_admin' && await safeEqualDigest(parsed.data.password, adminPassword));
-  if (!valid) throw new ApiError(401, 'invalid_credentials', 'Email or password is incorrect.');
+  // Check the deployment-provided administrator password first. The seeded admin
+  // account may have a legacy password verifier, and attempting PBKDF2 before this
+  // comparison can fail on runtimes where that operation is unavailable—even when
+  // the administrator entered the correct ADMIN_PASSWORD.
+  const adminSecretValid = user.role === 'engine_admin'
+    && await safeEqualDigest(parsed.data.password, adminPassword);
+  const storedPasswordValid = adminSecretValid
+    ? false
+    : safeEqual(await derivePassword(parsed.data.password, user.passwordSalt), user.passwordHash);
+  if (!adminSecretValid && !storedPasswordValid) throw new ApiError(401, 'invalid_credentials', 'Email or password is incorrect.');
   await createSession(c, { id: user.id, email: user.email, displayName: user.displayName, role: user.role, active: user.active });
   return c.json({ data: { user: publicUser(user) } });
 });

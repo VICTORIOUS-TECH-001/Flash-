@@ -32,6 +32,20 @@ export async function derivePassword(password: string, saltHex: string): Promise
   return bytesToHex(new Uint8Array(derived));
 }
 
+export async function checkPasswordCryptoSupport(): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    pbkdf2('engine-health-check', new Uint8Array(16), 1, 32, 'sha256', (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+}
+
+export async function checkSessionCryptoSupport(): Promise<void> {
+  const key = await crypto.subtle.importKey('raw', encoder.encode('engine-health-check'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  await crypto.subtle.sign('HMAC', key, encoder.encode('health-check'));
+}
+
 export async function hashPassword(password: string): Promise<{ salt: string; hash: string }> {
   const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   return { salt, hash: await derivePassword(password, salt) };

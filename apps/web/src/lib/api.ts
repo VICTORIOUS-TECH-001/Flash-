@@ -2,6 +2,7 @@ import type { EngineDocument, EngineUser } from '../types';
 import type { PreparedPage } from './prepareDocument';
 
 export type EngineSession = { user: EngineUser; demo: boolean };
+export type EngineHealth = { status: 'ok' | 'degraded'; checks: Record<string, { status: string; code?: string; errorType?: string; missing?: string[] }> };
 export type ProviderSetting = { id: string; provider: 'anthropic' | 'gemini' | 'openai_compatible'; displayName: string; model: string; baseUrl: string | null; enabled: boolean; allowPaid: boolean; keyConfigured: boolean };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -20,8 +21,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  async health(): Promise<{ status: string; configured: Record<string, boolean> }> {
-    return request('/health');
+  async health(): Promise<EngineHealth> {
+    const response = await fetch('/health', { credentials: 'include' });
+    const body = await response.json().catch(() => null) as EngineHealth | null;
+    if (!body?.status || !body.checks) throw new Error(`Health check could not be read (${response.status}).`);
+    return body;
   },
   async setupStatus(): Promise<{ bootstrapAvailable: boolean; blocker: 'admin_password_missing' | null }> {
     const result = await request<{ data: { bootstrapAvailable: boolean; blocker: 'admin_password_missing' | null } }>('/api/auth/setup-status');

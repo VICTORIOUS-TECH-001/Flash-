@@ -24,6 +24,7 @@ The old one-time bootstrap form (which wrote the first account to Neon) is retir
 
 3. Sign in with the seeded email and `ADMIN_PASSWORD`. The session is an HMAC-signed, HTTP-only cookie (12 hours) that is never stored in the database. Invited editors still sign in with their own invitation password.
 4. If `GET /api/auth/setup-status` reports `admin_password_missing`, one of the two secrets is not set for that Worker/environment: confirm `wrangler whoami`, the Worker name (`flash` in `wrangler.toml`), and which environment you targeted.
+5. On the sign-in screen, use **Run system check** or open `/health` to inspect Neon connectivity/schema, database write privilege, admin secrets, password/session crypto, R2, and queue status. Configured external integrations are marked **not probed**: the health check does not send requests to provider, Gmail, Drive, or Fire Counsel APIs. Login errors for known crypto and Postgres SQLSTATE failures return safe, actionable messages with a reference ID.
 
 ## Cloudflare Workers Builds settings
 

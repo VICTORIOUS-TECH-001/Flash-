@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite';
 import * as schema from '../apps/api/src/db/schema';
 import type { EngineBindings } from '../apps/api/src/env';
 import { createApp } from '../apps/api/src/app';
+import { errorResponse } from '../apps/api/src/utils/errors';
 
 async function makeDatabase(migrated: boolean) {
   const pg = new PGlite();
@@ -19,6 +20,8 @@ async function makeDatabase(migrated: boolean) {
     DATABASE_URL: 'pglite://in-memory-only',
     ADMIN_PASSWORD: 'synthetic-admin-password-01',
     ADMIN_SESSION_SECRET: 'synthetic-session-secret-01',
+    DOCUMENTS: {} as EngineBindings['DOCUMENTS'],
+    DOCUMENT_QUEUE: {} as EngineBindings['DOCUMENT_QUEUE'],
     DB: drizzle(pg, { schema }),
   } as unknown as EngineBindings;
   return { pg, env };
@@ -27,14 +30,24 @@ async function makeDatabase(migrated: boolean) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('runtime database readiness and diagnostics', () => {
+  it('turns unsupported cryptography into a safe actionable sign-in error', () => {
+    const response = errorResponse(new DOMException('provider detail should not be exposed', 'NotSupportedError'));
+    expect(response).toMatchObject({ status: 503, code: 'crypto_operation_unsupported' });
+    expect(response.message).not.toContain('provider detail');
+  });
+
   it('reports the engine database ready only when its required schema is reachable', async () => {
     const { pg, env } = await makeDatabase(true);
     try {
       const response = await createApp().request('/health', {}, env);
       expect(response.status).toBe(200);
-      const body = await response.json() as { status: string; configured: { database: boolean } };
+      const body = await response.json() as { status: string; configured: { database: boolean }; checks: Record<string, { status: string }> };
       expect(body.status).toBe('ok');
       expect(body.configured.database).toBe(true);
+      expect(body.checks).toMatchObject({
+        database: { status: 'ok' }, schema: { status: 'ok' }, adminAuth: { status: 'ok' },
+        passwordCrypto: { status: 'ok' }, sessionCrypto: { status: 'ok' },
+      });
     } finally {
       await pg.close();
     }
@@ -70,6 +83,19 @@ describe('runtime database readiness and diagnostics', () => {
     }
   });
 
+  it('reports exact missing auth secret names in health diagnostics without exposing values', async () => {
+    const { pg, env } = await makeDatabase(true);
+    try {
+      delete env.ADMIN_PASSWORD;
+      const response = await createApp().request('/health', {}, env);
+      expect(response.status).toBe(503);
+      const body = await response.json() as { checks: Record<string, { status: string; missing?: string[] }> };
+      expect(body.checks.adminAuth).toMatchObject({ status: 'missing', missing: ['ADMIN_PASSWORD'] });
+    } finally {
+      await pg.close();
+    }
+  });
+
   it('adds a reference id and safe error metadata for failed API requests', async () => {
     const { pg, env } = await makeDatabase(false);
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -81,9 +107,9 @@ describe('runtime database readiness and diagnostics', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: 'admin@example.test', password: 'synthetic-admin-password-01' }),
       }, env);
-      expect(response.status).toBe(500);
+      expect(response.status).toBe(503);
       const body = await response.json() as { error: { code: string }; requestId: string };
-      expect(body.error.code).toBe('internal_error');
+      expect(body.error.code).toBe('database_schema_mismatch');
       expect(body.requestId).toMatch(/^[0-9a-f-]{36}$/i);
       expect(response.headers.get('X-Request-Id')).toBe(body.requestId);
       expect(log).toHaveBeenCalledOnce();
