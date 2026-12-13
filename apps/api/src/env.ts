@@ -1,7 +1,8 @@
 export type EngineBindings = {
   DATABASE_URL?: string;
   CREDENTIAL_ENCRYPTION_KEY?: string;
-  BOOTSTRAP_TOKEN?: string;
+  ADMIN_PASSWORD?: string;
+  ADMIN_SESSION_SECRET?: string;
   FIRE_COUNSEL_API_BASE_URL?: string;
   FIRE_COUNSEL_API_SECRET?: string;
   FIRE_COUNSEL_INTAKE_PATH?: string;

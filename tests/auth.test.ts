@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import * as schema from '../apps/api/src/db/schema';
@@ -16,6 +16,8 @@ async function makeDatabase() {
   const env = {
     APP_ENV: 'test',
     DATABASE_URL: 'pglite://in-memory-only',
+    ADMIN_PASSWORD: 'administrator-sign-in-secret-01',
+    ADMIN_SESSION_SECRET: 'session-signing-secret-01',
     DB: drizzle(pg, { schema }),
   } as unknown as EngineBindings;
   return { pg, env };
@@ -56,64 +58,69 @@ describe('authentication and authorization', () => {
     }
   });
 
-  it('reports an incorrect bootstrap secret instead of a fake route-not-found', async () => {
+  it('retires the first-admin bootstrap route in favour of administrator sign-in', async () => {
     const { pg, env } = await makeDatabase();
     try {
-      env.BOOTSTRAP_TOKEN = 'configured-bootstrap-secret-for-tests';
-      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const response = await createApp().request('/api/auth/bootstrap', {
         method: 'POST',
-        headers: { Authorization: 'Bearer wrong-bootstrap-secret-for-tests', 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: 'admin@example.test', displayName: 'Test Admin', password: 'test-admin-password-123' }),
       }, env);
-      expect(response.status).toBe(403);
-      expect(await response.json()).toMatchObject({ error: { code: 'bootstrap_secret_invalid', message: expect.stringContaining('bootstrap secret is incorrect') } });
-      expect(log).toHaveBeenCalledOnce();
-      expect(log.mock.calls[0][1]).toMatchObject({ errorType: 'BootstrapSecretError', errorCode: 'bootstrap_secret_mismatch' });
-      // Never log either token value — only their lengths.
-      expect(JSON.stringify(log.mock.calls)).not.toContain('configured-bootstrap-secret-for-tests');
-      expect(JSON.stringify(log.mock.calls)).not.toContain('wrong-bootstrap-secret-for-tests');
+      expect(response.status).toBe(410);
+      expect(await response.json()).toMatchObject({ error: { code: 'bootstrap_retired' } });
       expect((await pg.query('SELECT id FROM engine_users')).rows).toHaveLength(0);
     } finally {
       await pg.close();
     }
   });
 
-  it('logs in with the PBKDF2 password verifier created by bootstrap', async () => {
+  it('signs in the seeded administrator with the ADMIN_PASSWORD secret', async () => {
     const { pg, env } = await makeDatabase();
     try {
-      env.BOOTSTRAP_TOKEN = 'synthetic-bootstrap-secret-for-login-test';
-      const bootstrap = await createApp().request('/api/auth/bootstrap', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'admin@example.test', displayName: 'Test Admin', password: 'test-admin-password-123' }),
-      }, env);
-      expect(bootstrap.status).toBe(201);
-
+      env.ADMIN_PASSWORD = 'administrator-sign-in-secret-01';
+      env.ADMIN_SESSION_SECRET = 'session-signing-secret-01';
+      await pg.query(`INSERT INTO engine_users (id, email, display_name, role, password_hash, password_salt) VALUES ('admin-user-1', 'admin@example.test', 'Seeded Admin', 'engine_admin', 'hash-value', 'salt-value')`);
       const login = await createApp().request('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'admin@example.test', password: 'test-admin-password-123' }),
+        body: JSON.stringify({ email: 'admin@example.test', password: 'administrator-sign-in-secret-01' }),
       }, env);
       expect(login.status).toBe(200);
-      expect(await login.json()).toMatchObject({ data: { user: { email: 'admin@example.test', role: 'engine_admin' } } });
-      expect(login.headers.get('set-cookie')).toContain('fc_engine_session=');
+      const cookie = login.headers.get('set-cookie')?.split(';')[0];
+      expect(cookie).toBeTruthy();
+      const me = await createApp().request('/api/auth/me', { headers: { Cookie: cookie! } }, env);
+      expect(me.status).toBe(200);
+      expect(await me.json()).toMatchObject({ user: { email: 'admin@example.test', role: 'engine_admin' } });
+      // A tampered cookie must not authenticate.
+      const [cookieName] = cookie!.split('=');
+      const tampered = await createApp().request('/api/auth/me', { headers: { Cookie: `${cookieName}=payloadAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` } }, env);
+      expect(tampered.status).toBe(401);
     } finally {
       await pg.close();
     }
   });
 
-  it('keeps the bootstrap route hidden while no secret is configured', async () => {
+  it('rejects a wrong administrator password and reports missing sign-in secrets', async () => {
     const { pg, env } = await makeDatabase();
     try {
-      env.BOOTSTRAP_TOKEN = '';
-      const response = await createApp().request('/api/auth/bootstrap', {
+      env.ADMIN_PASSWORD = 'administrator-sign-in-secret-01';
+      env.ADMIN_SESSION_SECRET = 'session-signing-secret-01';
+      await pg.query(`INSERT INTO engine_users (id, email, display_name, role, password_hash, password_salt) VALUES ('admin-user-1', 'admin@example.test', 'Seeded Admin', 'engine_admin', 'hash-value', 'salt-value')`);
+      const wrong = await createApp().request('/api/auth/login', {
         method: 'POST',
-        headers: { Authorization: 'Bearer some-token-longer-than-20-chars', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'admin@example.test', displayName: 'Test Admin', password: 'test-admin-password-123' }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@example.test', password: 'not-the-administrator-password' }),
       }, env);
-      expect(response.status).toBe(404);
-      expect(await response.json()).toMatchObject({ error: { code: 'not_found' } });
+      expect(wrong.status).toBe(401);
+
+      delete env.ADMIN_PASSWORD;
+      const unconfigured = await createApp().request('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@example.test', password: 'administrator-sign-in-secret-01' }),
+      }, env);
+      expect(unconfigured.status).toBe(503);
+      expect(await unconfigured.json()).toMatchObject({ error: { code: 'admin_auth_not_configured' } });
     } finally {
       await pg.close();
     }

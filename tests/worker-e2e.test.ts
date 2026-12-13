@@ -64,7 +64,7 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     env = {
       APP_ENV: 'test', MOCK_PROVIDERS: 'true', MOCK_FIRE_COUNSEL: 'true',
       DATABASE_URL: 'pglite://in-memory-only', DB: db,
-      CREDENTIAL_ENCRYPTION_KEY: '', BOOTSTRAP_TOKEN: 'synthetic-bootstrap-token-very-long',
+      CREDENTIAL_ENCRYPTION_KEY: '', ADMIN_PASSWORD: 'synthetic-admin-password-01', ADMIN_SESSION_SECRET: 'synthetic-session-secret-01',
       FIRE_COUNSEL_API_BASE_URL: 'https://fire-counsel.synthetic.invalid',
       FIRE_COUNSEL_API_SECRET: 'synthetic-fire-counsel-signing-secret',
       FIRE_COUNSEL_INTAKE_PATH: '/api/v1/admin/engine-submissions',
@@ -80,13 +80,14 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
   afterEach(async () => { await pg.close(); });
 
   it('keeps source private through mock processing, editor correction, admin handoff, and separate counsel approval', async () => {
-    const bootstrap = await app.request('/api/auth/bootstrap', {
-      method: 'POST', headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@synthetic.test', displayName: 'Synthetic Admin', password: 'synthetic-admin-password-01' }),
+    await pg.query(`INSERT INTO engine_users (id, email, display_name, role, password_hash, password_salt) VALUES ('admin-synthetic-1', 'admin@synthetic.test', 'Synthetic Admin', 'engine_admin', 'hash-value', 'salt-value')`);
+    const login = await app.request('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@synthetic.test', password: 'synthetic-admin-password-01' }),
     }, env);
-    expect(bootstrap.status).toBe(201);
-    const adminCookie = cookieFrom(bootstrap);
-    const admin = (await bootstrap.json() as { data: { user: { id: string } } }).data.user;
+    expect(login.status).toBe(200);
+    const adminCookie = cookieFrom(login);
+    const admin = (await login.json() as { data: { user: { id: string } } }).data.user;
 
     const file = new File(['%PDF-1.4 synthetic source'], 'mock-legal-source.pdf', { type: 'application/pdf' });
     const form = new FormData(); form.set('file', file); form.set('category', 'Past Questions');
@@ -212,12 +213,13 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
   });
 
   it('processes a large scanned-page preview without argument-limit failures', async () => {
-    const bootstrap = await app.request('/api/auth/bootstrap', {
-      method: 'POST', headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'image@synthetic.test', displayName: 'Image Test', password: 'synthetic-admin-password-03' }),
+    await pg.query(`INSERT INTO engine_users (id, email, display_name, role, password_hash, password_salt) VALUES ('admin-synthetic-2', 'image@synthetic.test', 'Image Test', 'engine_admin', 'hash-value', 'salt-value')`);
+    const login = await app.request('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'image@synthetic.test', password: 'synthetic-admin-password-01' }),
     }, env);
-    expect(bootstrap.status).toBe(201);
-    const cookie = cookieFrom(bootstrap);
+    expect(login.status).toBe(200);
+    const cookie = cookieFrom(login);
     const source = new File(['%PDF-1.4 synthetic scan'], 'synthetic-scan.pdf', { type: 'application/pdf' });
     const form = new FormData(); form.set('file', source); form.set('category', 'Synthetic');
     const uploaded = await app.request('/api/documents', { method: 'POST', headers: { Cookie: cookie }, body: form }, env);
@@ -240,29 +242,4 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     expect((await detail.json() as { data: { status: string } }).data.status).toBe('needs_review');
   });
 
-  it('rolls back account, audit event, and session together if any bootstrap write fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await pg.exec(`
-      CREATE FUNCTION fail_engine_session_insert() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN RAISE EXCEPTION 'synthetic session insert failure'; END;
-      $$;
-      CREATE TRIGGER fail_engine_session_insert
-      BEFORE INSERT ON engine_sessions
-      FOR EACH ROW EXECUTE FUNCTION fail_engine_session_insert();
-    `);
-
-    const response = await app.request('/api/auth/bootstrap', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'atomic@synthetic.test', displayName: 'Atomic Admin', password: 'synthetic-admin-password-02' }),
-    }, env);
-    expect(response.status).toBe(500);
-    expect(response.headers.get('set-cookie')).toBeNull();
-    const users = await pg.query('SELECT id FROM engine_users');
-    const events = await pg.query("SELECT id FROM engine_document_events WHERE event_type = 'engine_bootstrapped'");
-    const sessions = await pg.query('SELECT token_hash FROM engine_sessions');
-    expect(users.rows).toHaveLength(0);
-    expect(events.rows).toHaveLength(0);
-    expect(sessions.rows).toHaveLength(0);
-  });
 });

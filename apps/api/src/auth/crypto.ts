@@ -45,3 +45,9 @@ export function safeEqual(left: string, right: string): boolean {
   for (let index = 0; index < a.length; index++) difference |= a[index] ^ b[index];
   return difference === 0;
 }
+
+// Compare two secrets as fixed-length SHA-256 digests so the comparison is
+// constant-time and never leaks the configured secret's length.
+export async function safeEqualDigest(left: string, right: string): Promise<boolean> {
+  return safeEqual(await hashToken(left), await hashToken(right));
+}

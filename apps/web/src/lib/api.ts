@@ -23,13 +23,9 @@ export const api = {
   async health(): Promise<{ status: string; configured: Record<string, boolean> }> {
     return request('/health');
   },
-  async setupStatus(): Promise<{ bootstrapAvailable: boolean; blocker: 'already_initialized' | 'bootstrap_token_missing' | 'database_write_permissions_missing' | null }> {
-    const result = await request<{ data: { bootstrapAvailable: boolean; blocker: 'already_initialized' | 'bootstrap_token_missing' | 'database_write_permissions_missing' | null } }>('/api/auth/setup-status');
+  async setupStatus(): Promise<{ bootstrapAvailable: boolean; blocker: 'admin_password_missing' | null }> {
+    const result = await request<{ data: { bootstrapAvailable: boolean; blocker: 'admin_password_missing' | null } }>('/api/auth/setup-status');
     return result.data;
-  },
-  async bootstrap(input: { email: string; displayName: string; password: string; token: string }): Promise<EngineUser> {
-    const result = await request<{ data: { user: EngineUser } }>('/api/auth/bootstrap', { method: 'POST', headers: { Authorization: `Bearer ${input.token}` }, body: JSON.stringify({ email: input.email, displayName: input.displayName, password: input.password }) });
-    return result.data.user;
   },
 
   async login(email: string, password: string): Promise<EngineSession> {

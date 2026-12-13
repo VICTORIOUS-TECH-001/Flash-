@@ -1,49 +1,80 @@
-import { and, eq, gt } from 'drizzle-orm';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { Context } from 'hono';
 import type { WorkerContext } from '../env';
-import { getDatabase } from '../db/client';
-import { engineSessions, engineUsers } from '../db/schema';
-import { hashToken, randomToken } from './crypto';
 import { ApiError } from '../utils/errors';
 
 const COOKIE = 'fc_engine_session';
 const SESSION_HOURS = 12;
 export type EngineUser = { id: string; email: string; displayName: string; role: 'engine_admin' | 'editor'; active: boolean };
 
+// Stateless HMAC-signed session cookie, following the New-engine- admin session
+// design: login never writes to the database, so authentication cannot fail on
+// a storage round trip. Claims carry the identity; the signature is verified
+// with crypto.subtle.verify (constant time) on every request.
+type SessionClaims = { sub: string; email: string; name: string; role: 'engine_admin' | 'editor'; exp: number };
+
 type Ctx = Context<WorkerContext>;
 
-export function setSessionCookie(c: Ctx, token: string, expiresAt: Date) {
-  setCookie(c, COOKIE, token, {
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const result = new ArrayBuffer(bytes.length);
+  new Uint8Array(result).set(bytes);
+  return result;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(text: string): Uint8Array {
+  const normalized = text.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(normalized + '='.repeat((4 - (normalized.length % 4)) % 4));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+function hmacKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', toArrayBuffer(encoder.encode(secret)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+
+function sessionSecret(c: Ctx): string {
+  const secret = c.env.ADMIN_SESSION_SECRET?.trim();
+  if (!secret) throw new ApiError(503, 'admin_auth_not_configured', 'Admin sign-in secrets are not configured. Set the ADMIN_PASSWORD and ADMIN_SESSION_SECRET Worker secrets.');
+  return secret;
+}
+
+export async function createSession(c: Ctx, user: EngineUser): Promise<void> {
+  const secret = sessionSecret(c);
+  const exp = Math.floor(Date.now() / 1000) + SESSION_HOURS * 60 * 60;
+  const payload = toBase64Url(encoder.encode(JSON.stringify({ sub: user.id, email: user.email, name: user.displayName, role: user.role, exp } satisfies SessionClaims)));
+  const signature = toBase64Url(new Uint8Array(await crypto.subtle.sign('HMAC', await hmacKey(secret), encoder.encode(payload))));
+  setCookie(c, COOKIE, `${payload}.${signature}`, {
     httpOnly: true,
     secure: c.env.APP_ENV !== 'development',
     sameSite: 'Lax',
     path: '/',
-    expires: expiresAt,
+    maxAge: SESSION_HOURS * 60 * 60,
   });
 }
 
-export async function createSession(c: Ctx, user: EngineUser) {
-  const token = randomToken();
-  const expiresAt = new Date(Date.now() + SESSION_HOURS * 60 * 60 * 1000);
-  const db = getDatabase(c.env);
-  await db.insert(engineSessions).values({ tokenHash: await hashToken(token), userId: user.id, expiresAt });
-  setSessionCookie(c, token, expiresAt);
-}
-
 export async function currentUser(c: Ctx): Promise<EngineUser | null> {
+  const secret = c.env.ADMIN_SESSION_SECRET?.trim();
   const token = getCookie(c, COOKIE);
-  if (!token) return null;
-  const db = getDatabase(c.env);
-  const tokenHash = await hashToken(token);
-  const [row] = await db.select({
-    id: engineUsers.id, email: engineUsers.email, displayName: engineUsers.displayName,
-    role: engineUsers.role, active: engineUsers.active,
-  }).from(engineSessions)
-    .innerJoin(engineUsers, eq(engineSessions.userId, engineUsers.id))
-    .where(and(eq(engineSessions.tokenHash, tokenHash), gt(engineSessions.expiresAt, new Date()), eq(engineUsers.active, true)))
-    .limit(1);
-  return row || null;
+  if (!token || !secret || token.length > 2048) return null;
+  const [payload, signature, extra] = token.split('.');
+  if (!payload || !signature || extra) return null;
+  try {
+    const valid = await crypto.subtle.verify('HMAC', await hmacKey(secret), toArrayBuffer(fromBase64Url(signature)), encoder.encode(payload));
+    if (!valid) return null;
+    const claims = JSON.parse(decoder.decode(fromBase64Url(payload))) as SessionClaims;
+    if ((claims.role !== 'engine_admin' && claims.role !== 'editor') || !claims.sub || !Number.isFinite(claims.exp) || claims.exp <= Math.floor(Date.now() / 1000)) return null;
+    return { id: claims.sub, email: claims.email, displayName: claims.name, role: claims.role, active: true };
+  } catch {
+    return null;
+  }
 }
 
 export async function requireUser(c: Ctx): Promise<EngineUser> {
@@ -59,7 +90,5 @@ export async function requireEngineAdmin(c: Ctx): Promise<EngineUser> {
 }
 
 export async function destroySession(c: Ctx) {
-  const token = getCookie(c, COOKIE);
-  if (token) await getDatabase(c.env).delete(engineSessions).where(eq(engineSessions.tokenHash, await hashToken(token)));
   deleteCookie(c, COOKIE, { path: '/' });
 }

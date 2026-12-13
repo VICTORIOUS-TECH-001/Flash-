@@ -80,9 +80,6 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
-  const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
-  const [bootstrapBusy, setBootstrapBusy] = useState(false);
-  const [bootstrapError, setBootstrapError] = useState('');
   const [setupStatusError, setSetupStatusError] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invitationUrl, setInvitationUrl] = useState('');
@@ -106,12 +103,9 @@ export default function App() {
     api.health().then(() => { if (alive) setConnected(true); }).catch(() => { if (alive) setConnected(false); });
     api.setupStatus().then((status) => {
       if (!alive) return;
-      setBootstrapAvailable(status.bootstrapAvailable);
-      setSetupStatusError(status.blocker === 'bootstrap_token_missing'
-        ? 'First-admin setup is locked: configure BOOTSTRAP_TOKEN as a Production Worker secret.'
-        : status.blocker === 'database_write_permissions_missing'
-          ? 'First-admin setup is locked: the Worker database role needs INSERT access to engine_users, engine_sessions, and engine_document_events.'
-          : '');
+      setSetupStatusError(status.blocker === 'admin_password_missing'
+        ? 'Sign-in is locked: set the ADMIN_PASSWORD and ADMIN_SESSION_SECRET Worker secrets, then reload.'
+        : '');
     }).catch((error) => {
       if (alive) setSetupStatusError(error instanceof Error ? error.message : 'Engine setup status could not be checked.');
     });
@@ -186,20 +180,6 @@ export default function App() {
       setDocuments(docs);
       setSelectedId(docs[0]?.id || null);
     } catch (error) { throw error; }
-  }
-
-  async function handleBootstrap(input: { email: string; displayName: string; password: string; token: string }) {
-    setBootstrapBusy(true);
-    setBootstrapError('');
-    try {
-      const newUser = await api.bootstrap(input);
-      setUser(newUser);
-      setBootstrapAvailable(false);
-      setDocuments([]);
-      setSelectedId(null);
-    } catch (error) {
-      setBootstrapError(error instanceof Error ? error.message : 'Initial setup failed.');
-    } finally { setBootstrapBusy(false); }
   }
 
   async function handleMetadataSave(subject: string, level: string) {
@@ -357,9 +337,7 @@ await api.uploadPages(created.id, batch);
 
   if (!demoMode && authLoading) return <SignInScreen loading connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError} busy={loginBusy} onSubmit={handleLogin} />;
   if (!demoMode && !user && inviteToken) return <InvitationAcceptScreen onSubmit={handleAcceptInvitation} />;
-  if (!demoMode && !user) return bootstrapAvailable
-    ? <FirstAdminSetup connected={connected} busy={bootstrapBusy} error={bootstrapError} onSubmit={handleBootstrap} />
-    : <SignInScreen loading={false} connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError || setupStatusError} busy={loginBusy} onSubmit={handleLogin} />;
+  if (!demoMode && !user) return <SignInScreen loading={false} connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError || setupStatusError} busy={loginBusy} onSubmit={handleLogin} />;
 
   return (
     <div className="app-shell">
@@ -475,16 +453,8 @@ function InvitationAcceptScreen({ onSubmit }: { onSubmit: (password: string) => 
   return <main className="sign-in-screen"><section className="sign-in-card"><div className="sign-in-brand"><img src="/brand/fire-counsel-flame.png" alt="" /><div><strong>FIRE COUNSEL</strong><span>DOCUMENT INTELLIGENCE ENGINE</span></div></div><div className="sign-in-mark"><ShieldCheck size={23} /></div><span className="eyebrow">PERSONAL ENGINE ACCOUNT</span><h1>Accept your invitation</h1><p>Choose a password with at least 12 characters. Your account is separate from Fire Counsel student access.</p><form onSubmit={submit}><label htmlFor="invite-password">New password</label><input id="invite-password" type="password" autoComplete="new-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} /><label htmlFor="invite-confirm">Confirm password</label><input id="invite-confirm" type="password" autoComplete="new-password" minLength={12} required value={confirm} onChange={(event) => setConfirm(event.target.value)} />{error && <div className="sign-in-error" role="alert">{error}</div>}<button className="sign-in-submit" disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}{busy ? 'Activating account…' : 'Accept invitation'}</button></form><div className="sign-in-footer"><span className="is-online"><i />Private account setup</span><small>Invite links expire after 48 hours.</small></div></section></main>;
 }
 
-function FirstAdminSetup({ connected, busy, error, onSubmit }:  { connected: boolean; busy: boolean; error: string; onSubmit: (input: { email: string; displayName: string; password: string; token: string }) => void }) {
-  const [displayName, setDisplayName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [token, setToken] = useState('');
-  return <main className="sign-in-screen"><section className="sign-in-card"><div className="sign-in-brand"><img src="/brand/fire-counsel-flame.png" alt="" /><div><strong>FIRE COUNSEL</strong><span>DOCUMENT INTELLIGENCE ENGINE</span></div></div><div className="sign-in-mark"><ShieldCheck size={23} /></div><span className="eyebrow">ONE-TIME ENGINE SETUP</span><h1>Create the first administrator</h1><p>This setup closes after the first account. Use the one-time bootstrap secret configured by the engine operator.</p><form onSubmit={(event) => { event.preventDefault(); onSubmit({ email, displayName, password, token }); }}><label htmlFor="bootstrap-name">Full name</label><input id="bootstrap-name" autoComplete="name" minLength={2} required value={displayName} onChange={(event) => setDisplayName(event.target.value)} /><label htmlFor="bootstrap-email">Email address</label><input id="bootstrap-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /><label htmlFor="bootstrap-password">Password</label><input id="bootstrap-password" type="password" autoComplete="new-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} /><label htmlFor="bootstrap-token">One-time bootstrap secret</label><input id="bootstrap-token" type="password" autoComplete="off" minLength={20} required value={token} onChange={(event) => setToken(event.target.value)} />{error && <div className="sign-in-error" role="alert">{error}</div>}<button className="sign-in-submit" disabled={busy || !connected}>{busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}{busy ? 'Creating secure account…' : 'Create administrator'}</button>{!connected && <div className="sign-in-error">Engine API is not reachable.</div>}</form><div className="sign-in-footer"><span className={connected ? 'is-online' : 'is-offline'}><i />{connected ? 'Engine API online' : 'Engine API offline'}</span><small>Secret is sent only to this engine API.</small></div></section></main>;
-}
-
 function SignInScreen({ loading, connected, email, setEmail, password, setPassword, error, busy, onSubmit }:  { loading: boolean; connected: boolean; email: string; setEmail: (value: string) => void; password: string; setPassword: (value: string) => void; error: string; busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <main className="sign-in-screen"><section className="sign-in-card"><div className="sign-in-brand"><img src="/brand/fire-counsel-flame.png" alt="" /><div><strong>FIRE COUNSEL</strong><span>DOCUMENT INTELLIGENCE ENGINE</span></div></div><div className="sign-in-mark"><ShieldCheck size={23} /></div><span className="eyebrow">PRIVATE REVIEW WORKSPACE</span><h1>{loading ? 'Checking your session…' : 'Sign in to the engine'}</h1><p>Use your invited engine account. Fire Counsel student accounts and AI credentials are not used here.</p>{loading ? <div className="sign-in-loading"><LoaderCircle size={17} className="spin" /> Checking secure session</div> : <form onSubmit={onSubmit}><label htmlFor="login-email">Email address</label><input id="login-email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /><label htmlFor="login-password">Password</label><input id="login-password" type="password" autoComplete="current-password" required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} />{error && <div className="sign-in-error" role="alert">{error}</div>}<button className="sign-in-submit" type="submit" disabled={busy || !connected}>{busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}{busy ? 'Signing in…' : 'Sign in securely'}</button>{!connected && <div className="sign-in-error">Engine API is not reachable. Check the Worker and database configuration.</div>}</form>}<div className="sign-in-footer"><span className={connected ? 'is-online' : 'is-offline'}><i />{connected ? 'Engine API online' : 'Engine API offline'}</span><small>Invitations are managed by an engine administrator.</small></div></section></main>;
+  return <main className="sign-in-screen"><section className="sign-in-card"><div className="sign-in-brand"><img src="/brand/fire-counsel-flame.png" alt="" /><div><strong>FIRE COUNSEL</strong><span>DOCUMENT INTELLIGENCE ENGINE</span></div></div><div className="sign-in-mark"><ShieldCheck size={23} /></div><span className="eyebrow">PRIVATE REVIEW WORKSPACE</span><h1>{loading ? 'Checking your session…' : 'Sign in to the engine'}</h1><p>Sign in with the seeded administrator account or an invited engine account. Fire Counsel student accounts and AI credentials are not used here.</p>{loading ? <div className="sign-in-loading"><LoaderCircle size={17} className="spin" /> Checking secure session</div> : <form onSubmit={onSubmit}><label htmlFor="login-email">Email address</label><input id="login-email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /><label htmlFor="login-password">Password</label><input id="login-password" type="password" autoComplete="current-password" required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} />{error && <div className="sign-in-error" role="alert">{error}</div>}<button className="sign-in-submit" type="submit" disabled={busy || !connected}>{busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}{busy ? 'Signing in…' : 'Sign in securely'}</button>{!connected && <div className="sign-in-error">Engine API is not reachable. Check the Worker and database configuration.</div>}</form>}<div className="sign-in-footer"><span className={connected ? 'is-online' : 'is-offline'}><i />{connected ? 'Engine API online' : 'Engine API offline'}</span><small>Invitations are managed by an engine administrator.</small></div></section></main>;
 }
 
 function roleName(role?: EngineRole) { return role === 'engine_admin' ? 'Engine administrator' : role === 'editor' ? 'Document editor' : 'Not signed in'; }
