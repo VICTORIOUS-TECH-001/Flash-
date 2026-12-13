@@ -9,12 +9,21 @@ This is an isolated engine service. Do not configure Fire Counsel's production d
 - For API-backed local testing, configure disposable engine-only bindings in Wrangler local secrets and a disposable Neon database. Never copy real student documents, Fire Counsel keys, or production credentials into the local environment.
 - `npm test` exercises the Worker lifecycle with in-memory PGlite and synthetic R2, queue, provider, and Fire Counsel adapters; it does not call external services or require credentials.
 
-## First-admin (bootstrap) troubleshooting
+## Administrator sign-in (replaces first-admin bootstrap)
 
-- The "Create the first administrator" form only appears when a `BOOTSTRAP_TOKEN` Worker secret is configured **and** `engine_users` is empty. Set or rotate it with `npx wrangler secret put BOOTSTRAP_TOKEN` (20+ high-entropy characters); secrets apply to the deployed Worker immediately, no rebuild required.
-- A wrong or rotated secret now fails with `403 bootstrap_secret_invalid` ("The one-time bootstrap secret is incorrect…") instead of a generic `404 Route not found.`, and the Worker logs `bootstrap_secret_mismatch` with the configured and supplied lengths — never the values — so a wrong secret is distinguishable from a missing one.
-- If `GET /api/auth/setup-status` reports `bootstrap_token_missing`, no secret exists for that Worker/environment: confirm `wrangler whoami`, the Worker name (`flash` in `wrangler.toml`), and which environment you targeted with `wrangler secret put`.
-- Browser-free alternative: `BOOTSTRAP_URL=https://<your-worker>/api/auth/bootstrap npm run bootstrap:admin` prompts for name, email, password and secret without echoing them.
+The old one-time bootstrap form (which wrote the first account to Neon) is retired; `POST /api/auth/bootstrap` now answers `410 bootstrap_retired`. Sign-in follows the same model as the New-engine- repository: secrets live in the hosting environment and authentication performs no database writes.
+
+1. Set two Worker secrets (Cloudflare dashboard → Workers & Pages → flash → Settings → Variables and Secrets, or `npx wrangler secret put`): `ADMIN_PASSWORD` (a long unique password) and `ADMIN_SESSION_SECRET` (a random 32+ byte value that signs the session cookie).
+2. Seed the administrator row once in the Neon SQL editor (edit the email to taste):
+
+   ```sql
+   INSERT INTO engine_users (id, email, display_name, role, password_hash, password_salt, active)
+   VALUES ('engine-admin-0001', 'admin@firecounsel.engine', 'Engine Administrator', 'engine_admin', 'managed-by-admin-password', 'not-used', true)
+   ON CONFLICT (id) DO NOTHING;
+   ```
+
+3. Sign in with the seeded email and `ADMIN_PASSWORD`. The session is an HMAC-signed, HTTP-only cookie (12 hours) that is never stored in the database. Invited editors still sign in with their own invitation password.
+4. If `GET /api/auth/setup-status` reports `admin_password_missing`, one of the two secrets is not set for that Worker/environment: confirm `wrangler whoami`, the Worker name (`flash` in `wrangler.toml`), and which environment you targeted.
 
 ## Cloudflare Workers Builds settings
 
@@ -24,7 +33,7 @@ This repository is a Vite/React UI served as Worker static assets plus a Hono Wo
 
 1. Create a separate Neon project and review/apply `migrations/0001_engine.sql` there. The app does not migrate on startup.
 2. Provision private R2 storage, the queue and its dead-letter queue; update bucket/queue names in `wrangler.toml` to the project resources.
-3. Set the engine-only `DATABASE_URL` and a high-entropy, one-time `BOOTSTRAP_TOKEN` as Worker secrets for initial setup. `CREDENTIAL_ENCRYPTION_KEY` is needed only before storing provider credentials; keep it backed up outside the database. Session cookies use random opaque tokens hashed in the database; this code does not read a `SESSION_SECRET`.
+3. Set the engine-only `DATABASE_URL`, `ADMIN_PASSWORD`, and a high-entropy `ADMIN_SESSION_SECRET` as Worker secrets, then seed the administrator row (see "Administrator sign-in" above). `CREDENTIAL_ENCRYPTION_KEY` is needed only before storing provider credentials; keep it backed up outside the database. Session cookies are HMAC-signed with `ADMIN_SESSION_SECRET` and are not stored in the database.
 4. Set `ALLOWED_ORIGINS` to the exact deployed UI origin(s), with no wildcards. The checked-in localhost value is for local development only. Keep `APP_ENV=production`; this controls HTTPS-only handoff behavior. The `dev:worker` npm script explicitly overrides it only for local HTTP.
 5. Configure provider keys owned by this engine only after reviewing the provider's current free-quota/billing terms. Provider requests stay disabled unless an engine administrator explicitly opens the cost guard (`allowPaid`). No free-quota enforcement or spend cap is implemented yet; do not enable provider processing while the $0/month constraint applies.
 6. Configure a Fire Counsel base URL/secret only after the separate Fire Counsel repository implements and verifies the signed, idempotent pending-review intake and callback contract. Do not treat engine approval or a receipt as Fire Counsel publication approval.
