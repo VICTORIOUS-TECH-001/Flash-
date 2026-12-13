@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Activity, AlertTriangle, ArrowDown, ArrowRight, ArrowUp, Bell, BookOpenText, Check,
-  CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Cloud,
+  CheckCircle2, ChevronDown, ChevronLeft, CircleHelp, Clock3,
   Download, FileCheck2, FileClock, FileText, FolderOpen, Gauge, HardDriveUpload,
   History, LayoutDashboard, ListFilter, LoaderCircle, LogOut, Menu, MoreHorizontal,
   Pencil, Plus, RefreshCw, Search, Settings, ShieldCheck, Sparkles, Upload, Users,
@@ -60,9 +60,9 @@ export default function App() {
   const [documents, setDocuments] = useState<EngineDocument[]>(demoMode ? demoDocuments : []);
   const [user, setUser] = useState<EngineUser | null>(demoMode ? demoUser : null);
   const [selectedId, setSelectedId] = useState<string | null>(demoMode ? demoDocuments[0].id : null);
-  const [section, setSection] = useState('dashboard');
+  const [section, setSection] = useState('queue');
+  const [reviewStage, setReviewStage] = useState<'queue' | 'station' | 'reader'>('queue');
   const [query, setQuery] = useState('');
-  const [activeTab, setActiveTab] = useState('Document View');
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [reviewConfirmed, setReviewConfirmed] = useState(false);
@@ -86,7 +86,6 @@ export default function App() {
   const [healthError, setHealthError] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invitationUrl, setInvitationUrl] = useState('');
-  const [page, setPage] = useState(1);
 
   const selected = documents.find((doc) => doc.id === selectedId) || null;
   const pendingCount = documents.filter((doc) => doc.status === 'needs_review').length;
@@ -147,7 +146,6 @@ export default function App() {
     if (!selected) return;
     setDraftText(selected.verifiedText || selected.rawText);
     setReviewConfirmed(false);
-    setPage(1);
   }, [selectedId]);
 
   useEffect(() => {
@@ -170,7 +168,6 @@ export default function App() {
   }, []);
 
   const isAdmin = user?.role === 'engine_admin';
-  const pageData = selected?.pages.find((item) => item.pageNumber === page) || selected?.pages[0];
   const menuLabel = section === 'dashboard' ? 'Dashboard' : navigation.find((item) => item.id === section)?.label || section;
 
   async function handleAcceptInvitation(password: string) {
@@ -233,12 +230,12 @@ export default function App() {
   }
 
   async function chooseSection(id: string) {
-    setSection(id === 'upload' ? 'dashboard' : id);
+    setSection(id === 'upload' ? 'queue' : id);
     setMobileNav(false);
     if (id === 'upload') setUploadOpen(true);
-    if (id === 'review' && documents.some((doc) => doc.status === 'needs_review')) {
-      const first = documents.find((doc) => doc.status === 'needs_review');
-      if (first) setSelectedId(first.id);
+    if (id === 'review') {
+      setReviewStage('queue');
+      setSelectedId(null);
     }
   }
 
@@ -260,19 +257,28 @@ export default function App() {
         setSelectedId(created.id);
         let pageCount = 0;
         let batch: PreparedPage[] = [];
-        // Browser-side PDF rendering keeps full source pages available for exact
-        // review, without sending provider credentials or private text to the UI.
+        let batchBytes = 0;
+        const maxBatchPages = 20;
+        // Keep requests comfortably below the Worker 24 MiB limit while allowing
+        // large PDFs to upload in batches of up to twenty pages.
+        const maxBatchBytes = 18 * 1024 * 1024;
+        const sendBatch = async () => {
+          if (!batch.length) return;
+          setUploadProgress(`Sending source pages through ${batch[batch.length - 1].pageNumber}…`);
+          await api.uploadPages(created.id, batch);
+          batch = [];
+          batchBytes = 0;
+        };
+        // Browser-side rendering keeps original pages available for exact review.
         for await (const prepared of preparePages(uploadFile)) {
+          const preparedBytes = new TextEncoder().encode(JSON.stringify(prepared)).byteLength;
+          if (batch.length && (batch.length >= maxBatchPages || batchBytes + preparedBytes > maxBatchBytes)) await sendBatch();
           batch.push(prepared);
+          batchBytes += preparedBytes;
           pageCount = prepared.pageNumber;
           setUploadProgress(`Preparing source page ${pageCount}…`);
-          if (batch.length >= 5) {
-            setUploadProgress(`Sending source pages through ${pageCount}…`);
-await api.uploadPages(created.id, batch);
-            batch = [];
-          }
         }
-        if (batch.length) await api.uploadPages(created.id, batch);
+        await sendBatch();
         await api.completeUpload(created.id, pageCount);
         const ready = await api.document(created.id);
         setDocuments((items) => items.map((item) => item.id === created.id ? ready : item));
@@ -301,11 +307,22 @@ await api.uploadPages(created.id, batch);
     if (!selected || !isAdmin) return;
     if (!reviewConfirmed) { setToast('Confirm that you reviewed the complete source before approving.'); return; }
     if (!demoMode) {
-      try { await api.approve(selected.id); }
-      catch (error) { setToast(error instanceof Error ? error.message : 'Approval failed.'); return; }
+      try {
+        await api.approve(selected.id);
+        const updated = await api.document(selected.id);
+        setDocuments((items) => items.map((doc) => doc.id === selected.id ? updated : doc));
+        setSection('search');
+        setReviewStage('queue');
+        setToast(updated.status === 'sent_to_counsel'
+          ? 'Sent to Fire Counsel for its separate review. The document is now in the Engine Library.'
+          : 'Engine approval is recorded. Delivery is pending; the document remains in the Engine Library.');
+        return;
+      } catch (error) { setToast(error instanceof Error ? error.message : 'Approval failed.'); return; }
     }
     setDocuments((items) => items.map((doc) => doc.id === selected.id ? { ...doc, status: 'handoff_pending', progress: 100 } : doc));
-    setToast(demoMode ? 'Engine approval recorded in this demo. Fire Counsel handoff is not connected yet.' : 'Approved. Submitting to Fire Counsel…');
+    setSection('search');
+    setReviewStage('queue');
+    setToast('Engine approval recorded in this demo. The document remains in the Engine Library.');
   }
 
   async function handleSaveText() {
@@ -354,6 +371,7 @@ await api.uploadPages(created.id, batch);
   if (!demoMode && authLoading) return <SignInScreen loading connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError} busy={loginBusy} onSubmit={handleLogin} health={healthReport} healthLoading={healthLoading} healthError={healthError} onHealthCheck={runHealthCheck} />;
   if (!demoMode && !user && inviteToken) return <InvitationAcceptScreen onSubmit={handleAcceptInvitation} />;
   if (!demoMode && !user) return <SignInScreen loading={false} connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError || setupStatusError} busy={loginBusy} onSubmit={handleLogin} health={healthReport} healthLoading={healthLoading} healthError={healthError} onHealthCheck={runHealthCheck} />;
+  if (section === 'review' && reviewStage === 'reader' && selected) return <FullScreenReview document={selected} isAdmin={isAdmin} confirmed={reviewConfirmed} setConfirmed={setReviewConfirmed} onBack={() => setReviewStage('station')} onApprove={() => void handleApprove()} onReject={() => void handleReject()} />;
 
   return (
     <div className="app-shell">
@@ -409,9 +427,12 @@ await api.uploadPages(created.id, batch);
           {section === 'upload' ? <UploadView onOpen={() => setUploadOpen(true)} /> : null}
           {section === 'analytics' ? <AnalyticsView documents={documents} /> : null}
           {section === 'settings' ? <SettingsView onToast={setToast} /> : null}
-          {section === 'search' ? <LibraryView documents={visibleDocuments} onSelect={(id) => { setSelectedId(id); setSection('review'); }} /> : null}
+          {section === 'search' ? <LibraryView documents={visibleDocuments} onSelect={(id) => { setSelectedId(id); setSection('review'); setReviewStage('station'); }} /> : null}
+          {section === 'queue' && <ProcessingQueuePage documents={documents.filter((doc) => ['uploaded', 'queued', 'processing', 'failed'].includes(doc.status))} onUpload={() => setUploadOpen(true)} onOpen={(id) => { setSelectedId(id); setSection('review'); setReviewStage('station'); }} />}
+          {section === 'review' && reviewStage === 'queue' && <ReviewQueuePage documents={documents.filter((doc) => ['needs_review', 'failed'].includes(doc.status))} onOpen={(id) => { setSelectedId(id); setReviewStage('station'); setReviewConfirmed(false); }} />}
+          {section === 'review' && reviewStage === 'station' && selected && <ReviewInformationStation document={selected} editing={editing} setEditing={setEditing} text={draftText} setText={setDraftText} onMetadataSave={handleMetadataSave} onTextSave={handleSaveText} onReprocess={handleReprocess} onRetryHandoff={handleRetryHandoff} onBack={() => { setReviewStage('queue'); setSelectedId(null); }} onStart={() => { setReviewConfirmed(false); setReviewStage('reader'); }} />} 
 
-          {['dashboard', 'queue', 'review'].includes(section) && <>
+          {section === 'dashboard' && <>
             <section className="metric-grid" aria-label="Document statistics">
               <MetricCard icon={<FileText />} tint="blue" label="Total documents" value={String(documents.length)} delta="—" caption="In this workspace" direction="up" />
               <MetricCard icon={<Clock3 />} tint="purple" label="Processing queue" value={String(documents.filter((doc) => ['uploaded', 'queued', 'processing'].includes(doc.status)).length)} delta="—" caption="Awaiting review" direction="up" />
@@ -424,24 +445,8 @@ await api.uploadPages(created.id, batch);
               <DocumentTypes documents={documents} />
             </section>
 
-            {selected && <section className="review-layout" aria-label="Document review centre">
-              <div className="review-card">
-                <div className="review-heading">
-                  <div className="review-title"><span className="review-eye"><FileCheck2 size={18} /></span><div><strong>Review document: {selected.title}</strong><small>Source preserved · Engine gate {selected.status === 'needs_review' ? 'awaiting approval' : timeLabel(selected.status).toLowerCase()}</small></div></div>
-                  <span className={`review-state ${statusClass(selected.status)}`}>{statusTitle(selected.status)}</span>
-                </div>
-                <div className="review-tabs" role="tablist" aria-label="Document details">
-                  {['Document View', 'Metadata', 'Extracted Content', 'Quality Report', 'Processing History'].map((tab) => <button key={tab} className={activeTab === tab ? 'tab-active' : ''} role="tab" aria-selected={activeTab === tab} onClick={() => setActiveTab(tab)}>{tab}</button>)}
-                </div>
-                {activeTab === 'Document View' && <ReviewPanel document={selected} page={page} pageData={pageData} setPage={setPage} text={draftText} setText={setDraftText} editing={editing} setEditing={setEditing} onSave={handleSaveText} reviewConfirmed={reviewConfirmed} setReviewConfirmed={setReviewConfirmed} isAdmin={isAdmin} onApprove={handleApprove} onReject={handleReject} onReprocess={handleReprocess} onRetryHandoff={handleRetryHandoff} />}
-                {activeTab === 'Metadata' && <MetadataPanel document={selected} onSave={handleMetadataSave} />}
-                {activeTab === 'Extracted Content' && <ExtractedPanel document={selected} text={draftText} setText={setDraftText} editing={editing} setEditing={setEditing} onSave={handleSaveText} />}
-                {activeTab === 'Quality Report' && <QualityPanel document={selected} />}
-                {activeTab === 'Processing History' && <HistoryPanel document={selected} />}
-              </div>
-              <RecentActivity documents={documents} onSelect={setSelectedId} />
-            </section>}
-            {!selected && <EmptyState onUpload={() => setUploadOpen(true)} />}
+            {documents.length === 0 && <EmptyState onUpload={() => setUploadOpen(true)} />}
+            {documents.length > 0 && <RecentActivity documents={documents} onSelect={(id) => { setSelectedId(id); setSection('review'); setReviewStage('station'); }} />}
           </>}
         </div>
       </main>
@@ -507,6 +512,38 @@ function QueueCard({ documents, selectedId, onSelect, onViewAll, onUpload }: { d
   </section>;
 }
 
+function ProcessingQueuePage({ documents, onUpload, onOpen }: { documents: EngineDocument[]; onUpload: () => void; onOpen: (id: string) => void }) {
+  return <section className="workflow-page">
+    <div className="workflow-intro"><div><span className="eyebrow">INCOMING · AI PROCESSING</span><h2>Processing queue</h2><p>Original files and page-by-page extracted text stay together in the private intake workflow.</p></div><button className="button-primary" onClick={onUpload}><Plus size={18} /> Upload document</button></div>
+    <div className="workflow-list">{documents.map((doc) => <article className="workflow-card" key={doc.id}><div className="workflow-file-icon"><FileText size={23} /></div><div className="workflow-card-main"><strong>{doc.title}</strong><span>{doc.category} · {doc.pageCount || 'Pages preparing'} · {timeAgo(doc.submittedAt)}</span><div className="workflow-artifacts"><span><FileText size={15} /> Original file</span><span><BookOpenText size={15} /> {doc.pages?.length ? 'Extracted text ready' : 'Extracted text processing'}</span></div></div><StatusPill status={doc.status} /><div className="workflow-card-actions"><a className="button-outline" href={`/api/documents/${encodeURIComponent(doc.id)}/source`} download><Download size={15} /> Original</a><button className="button-outline" disabled={!doc.pages?.length} onClick={() => downloadExtractedText(doc)}><Download size={15} /> Text</button><button className="button-primary" onClick={() => onOpen(doc.id)}>Open intake <ArrowRight size={16} /></button></div></article>)}
+      {documents.length === 0 && <div className="workflow-empty"><FolderOpen size={38} /><h3>Processing queue is clear</h3><p>Uploaded originals and their extracted page text will appear here.</p><button className="button-primary" onClick={onUpload}><Upload size={16} /> Upload a file</button></div>}
+    </div>
+  </section>;
+}
+
+function ReviewQueuePage({ documents, onOpen }: { documents: EngineDocument[]; onOpen: (id: string) => void }) {
+  return <section className="workflow-page"><div className="workflow-intro"><div><span className="eyebrow">HUMAN VERIFICATION</span><h2>Review queue</h2><p>Open each information station, then enter the full source-and-text review when ready.</p></div><span className="workflow-count">{documents.length} awaiting review</span></div><div className="workflow-list">{documents.map((doc) => <article className="workflow-card" key={doc.id}><div className="workflow-file-icon"><FileCheck2 size={23} /></div><div className="workflow-card-main"><strong>{doc.title}</strong><span>{doc.category} · {doc.pageCount || 'Pages unknown'} · {doc.flags.length} review flags</span><div className="workflow-artifacts"><span><FileText size={15} /> Original preserved</span><span><BookOpenText size={15} /> {doc.pages?.length ? `${doc.pages.length} page texts ready` : 'Text loading'}</span></div></div><StatusPill status={doc.status} /><button className="button-primary" onClick={() => onOpen(doc.id)}>Review information <ArrowRight size={16} /></button></article>)}{documents.length === 0 && <div className="workflow-empty"><CheckCircle2 size={38} /><h3>No documents awaiting review</h3><p>Completed AI processing will appear here for human verification.</p></div>}</div></section>;
+}
+
+function ReviewInformationStation({ document, editing, setEditing, text, setText, onMetadataSave, onTextSave, onReprocess, onRetryHandoff, onBack, onStart }: { document: EngineDocument; editing: boolean; setEditing: (value: boolean) => void; text: string; setText: (value: string) => void; onMetadataSave: (subject: string, level: string) => void; onTextSave: () => void; onReprocess: () => void; onRetryHandoff: () => void; onBack: () => void; onStart: () => void }) {
+  return <section className="workflow-page info-station"><div className="workflow-intro"><div><span className="eyebrow">PRE-REVIEW INFORMATION STATION</span><h2>{document.title}</h2><p>Check the AI processing summary and document details before opening the full page-by-page review.</p></div><StatusPill status={document.status} /></div><div className="station-grid"><article className="station-panel"><h3><FileCheck2 size={19} /> Document information</h3><dl><div><dt>Category</dt><dd>{document.category}</dd></div><div><dt>Subject</dt><dd>{document.subject}</dd></div><div><dt>Level</dt><dd>{document.level}</dd></div><div><dt>Pages</dt><dd>{document.pageCount || '—'}</dd></div><div><dt>Quality</dt><dd>{document.quality}</dd></div><div><dt>Source</dt><dd>{document.source}</dd></div></dl><a className="button-outline" href={`/api/documents/${encodeURIComponent(document.id)}/source`} download><Download size={16} /> Download original</a></article><article className="station-panel station-extract"><h3><BookOpenText size={19} /> Processed text preview</h3><pre>{(document.verifiedText || document.rawText || 'Text extraction is still processing.').slice(0, 5000)}</pre><small>{document.pages?.length || 0} page records · Page-level comparison opens in review</small></article><article className="station-panel station-flags"><h3><AlertTriangle size={19} /> AI review notes</h3>{document.flags.length ? <ul>{document.flags.map((flag) => <li key={flag}>{flag}</li>)}</ul> : <p>No flagged items were reported.</p>}</article></div><div className="station-actions"><button className="button-outline" onClick={onBack}><ChevronLeft size={17} /> Back to review queue</button><div>{document.status === 'handoff_pending' && <button className="button-outline" onClick={onRetryHandoff}><RefreshCw size={16} /> Retry Fire Counsel delivery</button>}{['failed', 'needs_review'].includes(document.status) && <button className="button-outline" onClick={onReprocess}><RefreshCw size={16} /> Reprocess</button>}<button className="button-primary" onClick={onStart}>Open full document review <ArrowRight size={17} /></button></div></div><div className="station-extra"><MetadataPanel document={document} onSave={onMetadataSave} /><ExtractedPanel document={document} text={text} setText={setText} editing={editing} setEditing={setEditing} onSave={onTextSave} /><QualityPanel document={document} /><HistoryPanel document={document} /></div></section>;
+}
+
+function FullScreenReview({ document, isAdmin, confirmed, setConfirmed, onBack, onApprove, onReject }: { document: EngineDocument; isAdmin: boolean; confirmed: boolean; setConfirmed: (value: boolean) => void; onBack: () => void; onApprove: () => void; onReject: () => void }) {
+  const pages = document.pages?.length ? document.pages : [{ pageNumber: 1, rawText: document.rawText || '', verifiedText: document.verifiedText || '', confidence: null, flags: [], imageUrl: null }];
+  return <main className="full-review-screen"><header className="full-review-header"><button className="button-outline" onClick={onBack}><ChevronLeft size={18} /> Information</button><div><span className="eyebrow">PAGE-BY-PAGE SOURCE REVIEW</span><strong>{document.title}</strong></div><span className="workflow-count">{pages.length} pages</span><a className="button-outline" href={`/api/documents/${encodeURIComponent(document.id)}/source`} download><Download size={16} /> Original</a></header><div className="full-review-scroll">{pages.map((page, index) => <article className="compare-page" key={page.pageNumber}><div className="compare-page-heading"><strong>PAGE {String(page.pageNumber).padStart(2, '0')}</strong><span>{page.confidence === null ? 'AI confidence unavailable' : `${page.confidence}% confidence`}</span>{page.flags.length > 0 && <b>{page.flags.length} flags</b>}</div><div className="compare-columns"><section className="compare-source"><h3><FileText size={17} /> Original source · page {page.pageNumber}</h3>{page.imageUrl ? <img loading={index > 1 ? 'lazy' : 'eager'} src={page.imageUrl} alt={`Original document page ${page.pageNumber}`} /> : <pre>{page.rawText || 'Source page preview is not available. Download the original file to inspect it.'}</pre>}</section><section className="compare-text"><h3><BookOpenText size={17} /> Extracted text · page {page.pageNumber}</h3><pre>{page.verifiedText || page.rawText || 'No extracted text is available for this page yet.'}</pre></section></div></article>)}</div><footer className="full-review-footer"><label><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /> I compared the complete original with the extracted text, page by page.</label><div><button className="button-outline" onClick={onBack}>Back to information</button>{isAdmin && document.status === 'needs_review' && <button className="button-outline review-reject-button" onClick={onReject}><X size={17} /> Reject</button>}{isAdmin && <button className="button-primary" disabled={!confirmed || document.status !== 'needs_review'} onClick={onApprove}><CheckCircle2 size={17} /> Approve &amp; send to Fire Counsel</button>}</div></footer></main>;
+}
+
+function downloadExtractedText(document: EngineDocument) {
+  const text = document.pages.map((page) => `[Page ${page.pageNumber}]\n${page.verifiedText || page.rawText}`).join('\n\n');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const anchor = window.document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${document.title.replace(/[^a-z0-9._-]+/gi, '_')}-processed.txt`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 function typeClass(category: string) {
   if (category.toLowerCase().includes('question')) return 'questions';
   if (category.toLowerCase().includes('judgment') || category.toLowerCase().includes('case')) return 'judgment';
@@ -536,35 +573,6 @@ function DocumentTypes({ documents }: { documents: EngineDocument[] }) {
   let chartOffset = 0;
   const chartBackground = chartTotal ? `conic-gradient(${counts.map((item) => { const start = chartOffset; chartOffset += item.count / chartTotal * 100; return `${item.color} ${start}% ${chartOffset}%`; }).join(',')})` : '#e2e8ef';
   return <section className="panel types-panel"><div className="panel-title"><div><span className="eyebrow">COLLECTION MIX</span><h2>Document types</h2></div><button className="icon-button" aria-label="More chart actions"><MoreHorizontal size={18} /></button></div><div className="chart-layout"><div className="donut-chart" style={{ background: chartBackground }} aria-label="Document types chart"><div className="donut-hole"><strong>{documents.length}</strong><small>documents</small></div></div><div className="chart-legend">{counts.map((item) => <div className="legend-item" key={item.label}><span style={{ background: item.color }} /><span>{item.label}</span><strong>{item.count}</strong></div>)}</div></div><div className="chart-foot"><span><span className="tiny-dot" /> Updated today</span><button onClick={() => window.dispatchEvent(new CustomEvent('engine-nav-analytics'))}>Analytics <ArrowRight size={13} /></button></div></section>;
-}
-
-function ReviewPanel({ document, page, pageData, setPage, text, setText, editing, setEditing, onSave, reviewConfirmed, setReviewConfirmed, isAdmin, onApprove, onReject, onReprocess, onRetryHandoff }: { document: EngineDocument; page: number; pageData?: EngineDocument['pages'][number]; setPage: (value: number) => void; text: string; setText: (value: string) => void; editing: boolean; setEditing: (value: boolean) => void; onSave: () => void; reviewConfirmed: boolean; setReviewConfirmed: (value: boolean) => void; isAdmin: boolean; onApprove: () => void; onReject: () => void; onReprocess: () => void; onRetryHandoff: () => void }) {
-  const [zoom, setZoom] = useState(100);
-  return <div className="review-body">
-    <section className="document-viewer" aria-label="Source document preview">
-      <div className="viewer-toolbar"><div className="page-stepper"><button aria-label="Previous page" onClick={() => setPage(Math.max(1, page - 1))}><ChevronLeft size={17} /></button><span>{String(page).padStart(2, '0')} <i>/</i> {String(document.pageCount || 1).padStart(2, '0')}</span><button aria-label="Next page" onClick={() => setPage(Math.min(document.pageCount || 1, page + 1))}><ChevronRight size={17} /></button></div><span className="toolbar-divider" /><button aria-label="Zoom out" onClick={() => setZoom(Math.max(70, zoom - 10))}><span className="zoom-minus">−</span></button><span className="zoom-value">{zoom}%</span><button aria-label="Zoom in" onClick={() => setZoom(Math.min(150, zoom + 10))}><Plus size={16} /></button><span className="toolbar-spacer" /><span className="viewer-lock"><ShieldCheck size={14} /> Private</span>{['sent_to_counsel', 'counsel_approved'].includes(document.status) ? <span className="viewer-lock" title="The engine copy was removed after durable Fire Counsel receipt."><ShieldCheck size={14} /> With Fire Counsel</span> : <a className="icon-button" aria-label="Download original source" href={`/api/documents/${encodeURIComponent(document.id)}/source`} download><Download size={16} /></a>}<button aria-label="Fullscreen preview" onClick={() => setZoom(110)}><MoreHorizontal size={17} /></button></div>
-      <div className="page-canvas"><div className="paper-page" style={{ transform: `scale(${zoom / 100})` }}>
-        {pageData?.imageUrl ? <img className="source-page-image" src={pageData.imageUrl} alt={`Original source page ${pageData.pageNumber}`} /> : pageData ? <><div className="paper-kicker">SOURCE TEXT · PAGE {pageData.pageNumber}</div><div className="paper-rule" />{pageData.rawText.split('\n').filter(Boolean).map((line, index) => <p key={`${line}-${index}`} className={line.length < 70 && index < 4 ? 'paper-centered' : ''}>{line}</p>)}<div className="paper-page-no">{pageData.pageNumber}</div></> : <div className="preview-placeholder"><div className="placeholder-icon"><FileText size={30} /></div><strong>Source page is being prepared</strong><p>The original file is private and available from the download control above. Page images will appear here when available.</p></div>}
-      </div></div>
-      <div className="viewer-footer"><span><FileText size={14} /> {document.title}</span><span>Page {page} of {document.pageCount || 1}</span></div>
-    </section>
-
-    <aside className="document-side-panel">
-      <section className="info-block"><div className="side-block-heading"><div><FileCheck2 size={16} /><h3>Document information</h3></div><button aria-label="Edit document information"><Pencil size={14} /></button></div><dl><div><dt>Type</dt><dd>{document.category}</dd></div><div><dt>Subject</dt><dd>{document.subject}</dd></div><div><dt>Level</dt><dd>{document.level}</dd></div><div><dt>Pages</dt><dd>{document.pageCount || '—'}</dd></div><div><dt>Quality</dt><dd><span className={`quality-tag ${document.quality.toLowerCase()}`}>{document.quality}</span></dd></div><div><dt>Source</dt><dd><span className="source-tag"><Cloud size={13} /> {document.source}</span></dd></div></dl></section>
-      <section className="info-block feature-block"><div className="side-block-heading"><div><Sparkles size={16} /><h3>Quality checks</h3></div><span className="quality-state">{document.flags.length ? 'Review' : 'Ready'}</span></div><ul className="check-list"><li className="check-ok"><CheckCircle2 size={15} /> Page order detected</li><li className="check-ok"><CheckCircle2 size={15} /> Source text preserved</li><li className={document.flags.length ? 'check-warn' : 'check-ok'}>{document.flags.length ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />} Protected text checks</li></ul></section>
-      <section className={`flagged-box ${document.flags.length ? '' : 'flagged-empty'}`}><div className="flagged-head"><AlertTriangle size={15} /><strong>Flagged items</strong><span>{document.flags.length}</span></div>{document.flags.length ? <ul>{document.flags.map((flag) => <li key={flag}>{flag}</li>)}</ul> : <p>No unresolved flags found in this demo record.</p>}</section>
-      <div className="action-stack">
-        {isAdmin ? <button className="primary-approve" disabled={document.status !== 'needs_review' || !reviewConfirmed} onClick={onApprove}><CheckCircle2 size={17} /> Approve &amp; send to Fire Counsel</button> : <div className="role-note"><ShieldCheck size={15} /> Engine admin approval required</div>}
-        {isAdmin && document.status === 'handoff_pending' && <button className="action-button" onClick={onRetryHandoff}><RefreshCw size={16} /> Retry Fire Counsel delivery</button>}
-        <button className="action-button edit-action" disabled={!['needs_review', 'failed'].includes(document.status)} onClick={() => setEditing(!editing)}><Pencil size={16} /> {editing ? 'Stop editing' : 'Edit transcription'}</button>
-        <button className="action-button reprocess-action" disabled={!['needs_review', 'failed'].includes(document.status)} onClick={onReprocess}><RefreshCw size={16} /> Request reprocessing</button>
-        {isAdmin && <button className="action-button reject-action" onClick={onReject}><X size={16} /> Reject document</button>}
-        {isAdmin && document.status === 'needs_review' && <label className="confirm-review"><input type="checkbox" checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /><span>I reviewed the complete original document and compared every source page.</span></label>}
-      </div>
-    </aside>
-
-    <section className="transcription-panel"><div className="transcription-heading"><div><span className="eyebrow">PAGE {pageData?.pageNumber || page} · SOURCE TRANSCRIPTION</span><h3>{editing ? 'Edit verified transcription' : 'Extracted content'}</h3></div><span className={`confidence ${pageData?.confidence && pageData.confidence < 85 ? 'confidence-low' : ''}`}><span />{pageData?.confidence ?? '—'}% confidence</span></div>{editing ? <><textarea value={text} onChange={(event) => setText(event.target.value)} aria-label="Edit verified transcription" /><div className="transcription-actions"><span>Corrections are saved with your user identity, time and previous text.</span><button className="button-save" onClick={onSave}>Save correction</button></div></> : <div className="transcription-text"><p>{(pageData?.verifiedText || pageData?.rawText || text || 'No transcription is available for this page yet.').split('\n').map((line, index) => <span key={`${line}-${index}`}>{line || '\u00a0'}<br /></span>)}</p></div>}</section>
-  </div>;
 }
 
 function MetadataPanel({ document, onSave }: { document: EngineDocument; onSave: (subject: string, level: string) => void }) {
