@@ -1,3 +1,4 @@
+import { pbkdf2 } from 'node:crypto';
 import { bytesToBase64 } from '../utils/base64';
 
 const encoder = new TextEncoder();
@@ -17,9 +18,18 @@ export async function hashToken(token: string): Promise<string> {
 }
 
 export async function derivePassword(password: string, saltHex: string): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', toArrayBuffer(encoder.encode(password)), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: toArrayBuffer(hexToBytes(saltHex)), iterations: PBKDF2_ROUNDS }, key, 256);
-  return bytesToHex(new Uint8Array(bits));
+  const salt = hexToBytes(saltHex);
+  const derived = await new Promise<Buffer>((resolve, reject) => {
+    // Workers' Web Crypto PBKDF2 can reject with NotSupportedError in deployed
+    // environments even though SHA-256 digest is available. Node compatibility
+    // is enabled in wrangler.toml; use its PBKDF2 API so login and setup use a
+    // supported implementation consistently while preserving the stored format.
+    pbkdf2(password, salt, PBKDF2_ROUNDS, 32, 'sha256', (error, key) => {
+      if (error) reject(error);
+      else resolve(key);
+    });
+  });
+  return bytesToHex(new Uint8Array(derived));
 }
 
 export async function hashPassword(password: string): Promise<{ salt: string; hash: string }> {

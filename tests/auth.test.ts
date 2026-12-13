@@ -79,6 +79,30 @@ describe('authentication and authorization', () => {
     }
   });
 
+  it('logs in with the PBKDF2 password verifier created by bootstrap', async () => {
+    const { pg, env } = await makeDatabase();
+    try {
+      env.BOOTSTRAP_TOKEN = 'synthetic-bootstrap-secret-for-login-test';
+      const bootstrap = await createApp().request('/api/auth/bootstrap', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@example.test', displayName: 'Test Admin', password: 'test-admin-password-123' }),
+      }, env);
+      expect(bootstrap.status).toBe(201);
+
+      const login = await createApp().request('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@example.test', password: 'test-admin-password-123' }),
+      }, env);
+      expect(login.status).toBe(200);
+      expect(await login.json()).toMatchObject({ data: { user: { email: 'admin@example.test', role: 'engine_admin' } } });
+      expect(login.headers.get('set-cookie')).toContain('fc_engine_session=');
+    } finally {
+      await pg.close();
+    }
+  });
+
   it('keeps the bootstrap route hidden while no secret is configured', async () => {
     const { pg, env } = await makeDatabase();
     try {
