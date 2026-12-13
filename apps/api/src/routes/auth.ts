@@ -53,7 +53,20 @@ authRoutes.post('/bootstrap', async (c) => {
   if (!rateLimit(clientKey(c, 'bootstrap'), 5, 60_000)) throw new ApiError(429, 'rate_limited', 'Too many setup attempts. Wait a moment and try again.');
   const expected = c.env.BOOTSTRAP_TOKEN?.trim();
   const supplied = (c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  if (!expected || !safeEqual(expected, supplied)) throw new ApiError(404, 'not_found', 'Route not found.');
+  // Without a configured secret the route is intentionally indistinguishable from a
+  // missing one. When a secret IS configured, the setup form is already public, so a
+  // fake 404 only hides the real operator mistake (wrong or rotated secret). Report it
+  // clearly and log safe diagnostics — never either token value.
+  if (!expected) throw new ApiError(404, 'not_found', 'Route not found.');
+  if (!safeEqual(expected, supplied)) {
+    console.error('Engine bootstrap attempt rejected', {
+      errorType: 'BootstrapSecretError',
+      errorCode: 'bootstrap_secret_mismatch',
+      expectedLength: expected.length,
+      suppliedLength: supplied.length,
+    });
+    throw new ApiError(403, 'bootstrap_secret_invalid', 'The one-time bootstrap secret is incorrect. Check the BOOTSTRAP_TOKEN Worker secret (npx wrangler secret put BOOTSTRAP_TOKEN) and try again.');
+  }
   const parsed = bootstrapSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) throw new ApiError(400, 'validation_error', 'Enter a valid name, email and password of at least 12 characters.');
   const db = getDatabase(c.env);
@@ -152,9 +165,29 @@ authRoutes.post('/accept-invitation', async (c) => {
   if (!invitation) throw new ApiError(400, 'invitation_invalid', 'This invitation is invalid, expired or already used.');
   const credentials = await hashPassword(parsed.data.password);
   const user = { id: crypto.randomUUID(), email: invitation.email, displayName: invitation.displayName, role: invitation.role };
-  await db.insert(engineUsers).values({ ...user, passwordHash: credentials.hash, passwordSalt: credentials.salt, createdBy: invitation.invitedBy });
-  const accepted = await db.update(engineInvitations).set({ acceptedAt: new Date() }).where(and(eq(engineInvitations.tokenHash, tokenHash), isNull(engineInvitations.acceptedAt))).returning({ tokenHash: engineInvitations.tokenHash });
-  if (!accepted.length) throw new ApiError(409, 'invitation_used', 'This invitation was already accepted.');
+  // Claim the invitation and create the account in one data-modifying statement: a
+  // concurrent accept must not double-create the user, and a failed account insert
+  // (for example a duplicate email) must not consume the invitation. Neon HTTP has no
+  // interactive transactions, so this mirrors the bootstrap CTE.
+  try {
+    const created = await db.execute(sql`WITH claimed AS (
+      UPDATE public.engine_invitations SET accepted_at = ${new Date()}
+      WHERE token_hash = ${tokenHash} AND accepted_at IS NULL
+      RETURNING token_hash
+    ), created_user AS (
+      INSERT INTO public.engine_users (id, email, display_name, role, password_hash, password_salt, created_by)
+      SELECT ${user.id}, ${user.email}, ${user.displayName}, ${user.role}, ${credentials.hash}, ${credentials.salt}, ${invitation.invitedBy}
+      FROM claimed
+      RETURNING id
+    )
+    SELECT id FROM created_user`);
+    if (!created.rows.length) throw new ApiError(409, 'invitation_used', 'This invitation was already accepted.');
+  } catch (error) {
+    if (safeErrorDiagnostics(error).errorCode === '23505') {
+      throw new ApiError(409, 'account_exists', 'An engine account already exists for that email.', { cause: error });
+    }
+    throw error;
+  }
   await recordEvent(db, { actorId: user.id, eventType: 'invitation_accepted', message: 'Invited engine account activated.', details: { role: user.role } });
   await createSession(c, { ...user, active: true });
   return c.json({ data: { user: publicUser(user) } }, 201);

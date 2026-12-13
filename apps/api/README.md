@@ -9,6 +9,13 @@ This is an isolated engine service. Do not configure Fire Counsel's production d
 - For API-backed local testing, configure disposable engine-only bindings in Wrangler local secrets and a disposable Neon database. Never copy real student documents, Fire Counsel keys, or production credentials into the local environment.
 - `npm test` exercises the Worker lifecycle with in-memory PGlite and synthetic R2, queue, provider, and Fire Counsel adapters; it does not call external services or require credentials.
 
+## First-admin (bootstrap) troubleshooting
+
+- The "Create the first administrator" form only appears when a `BOOTSTRAP_TOKEN` Worker secret is configured **and** `engine_users` is empty. Set or rotate it with `npx wrangler secret put BOOTSTRAP_TOKEN` (20+ high-entropy characters); secrets apply to the deployed Worker immediately, no rebuild required.
+- A wrong or rotated secret now fails with `403 bootstrap_secret_invalid` ("The one-time bootstrap secret is incorrect…") instead of a generic `404 Route not found.`, and the Worker logs `bootstrap_secret_mismatch` with the configured and supplied lengths — never the values — so a wrong secret is distinguishable from a missing one.
+- If `GET /api/auth/setup-status` reports `bootstrap_token_missing`, no secret exists for that Worker/environment: confirm `wrangler whoami`, the Worker name (`flash` in `wrangler.toml`), and which environment you targeted with `wrangler secret put`.
+- Browser-free alternative: `BOOTSTRAP_URL=https://<your-worker>/api/auth/bootstrap npm run bootstrap:admin` prompts for name, email, password and secret without echoing them.
+
 ## Cloudflare Workers Builds settings
 
 This repository is a Vite/React UI served as Worker static assets plus a Hono Worker API. Hono is intentional for the API/runtime; this is not a Next.js Node server. In Cloudflare Workers Builds, use repository root `/`, build command `npm run build`, and deploy command `npm run deploy` (or `npx wrangler deploy`). A root `wrangler.toml` is included so Wrangler reads the entrypoint, assets, and bindings directly instead of invoking framework auto-detection. The worker name is `flash` to match the Cloudflare project shown in the deploy log. The `[assets]` binding serves `dist`; do not deploy the UI as a separate Pages site for this configuration.

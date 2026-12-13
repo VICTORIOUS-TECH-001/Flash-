@@ -2,7 +2,10 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 
-const BOOTSTRAP_URL = 'https://flash.firecounselpdf.workers.dev/api/auth/bootstrap';
+// Override BOOTSTRAP_URL to target another deployment, e.g. a preview Worker or a
+// local `npm run dev:worker`:
+//   BOOTSTRAP_URL=http://127.0.0.1:8787/api/auth/bootstrap npm run bootstrap:admin
+const BOOTSTRAP_URL = process.env.BOOTSTRAP_URL || 'https://flash.firecounselpdf.workers.dev/api/auth/bootstrap';
 
 async function promptLine(question) {
   const terminal = createInterface({ input: stdin, output: stdout });

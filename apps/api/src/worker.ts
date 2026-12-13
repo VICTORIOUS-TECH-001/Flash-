@@ -6,7 +6,7 @@ import { getDatabase } from './db/client';
 import { documents } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { recordEvent } from './services/events';
-import { recoverStaleJobs } from './services/recovery';
+import { purgeExpiredSessions, recoverStaleJobs } from './services/recovery';
 import { safeErrorDiagnostics } from './utils/errors';
 
 const app = createApp();
@@ -44,6 +44,7 @@ export default {
     const tasks = [
       { name: 'drive_poll', run: () => pollDriveSources(env) },
       { name: 'stale_job_recovery', run: () => recoverStaleJobs(env) },
+      { name: 'session_cleanup', run: () => purgeExpiredSessions(env) },
     ];
     ctx.waitUntil(Promise.all(tasks.map(async ({ name, run }) => {
       try {

@@ -1,7 +1,15 @@
 import { and, eq, isNull, lt, or } from 'drizzle-orm';
 import type { EngineBindings } from '../env';
 import { getDatabase } from '../db/client';
-import { documents } from '../db/schema';
+import { documents, engineSessions } from '../db/schema';
+
+/** Removes expired session rows. Nothing else ever deletes them, so without this the
+ * `engine_sessions` table grows forever even though login checks ignore dead rows. */
+export async function purgeExpiredSessions(env: EngineBindings): Promise<number> {
+  const db = getDatabase(env);
+  const removed = await db.delete(engineSessions).where(lt(engineSessions.expiresAt, new Date())).returning({ tokenHash: engineSessions.tokenHash });
+  return removed.length;
+}
 
 /** Re-queues jobs left behind by a worker exit. The document lease prevents two
  * deliveries from doing the same provider work concurrently. */

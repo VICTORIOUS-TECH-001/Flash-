@@ -8,6 +8,7 @@ import { requireEngineAdmin, requireUser } from '../auth/session';
 import { randomToken } from '../auth/crypto';
 import { recordEvent } from '../services/events';
 import { validateDocumentFile, validatePageUpload, MAX_TEXT_CHARS } from '../documents/file-validation';
+import { makeQualityReport } from '../documents/quality';
 import { submitToFireCounsel, type EngineSubmission } from '../integrations/fire-counsel';
 import { sendGmailNotice } from '../integrations/gmail';
 import { ApiError } from '../utils/errors';
@@ -202,7 +203,10 @@ documentRoutes.post('/:id/complete-upload', async (c) => {
   const missing = Array.from({ length: input.data.pageCount }, (_, index) => index + 1).filter((pageNo) => !present.has(pageNo));
   const outside = pages.some((item) => item.pageNumber > input.data.pageCount);
   if (missing.length || outside) throw new ApiError(422, 'page_sequence_incomplete', `All ${input.data.pageCount} source pages must be uploaded in order before processing. Missing page(s): ${missing.slice(0, 12).join(', ') || 'none'}.`);
-  await db.update(documents).set({ status: 'queued', progress: 8, pageCount: input.data.pageCount, updatedAt: new Date() }).where(and(eq(documents.id, row.id), eq(documents.status, 'uploaded')));
+  const updated = await db.update(documents).set({ status: 'queued', progress: 8, pageCount: input.data.pageCount, updatedAt: new Date() }).where(and(eq(documents.id, row.id), eq(documents.status, 'uploaded'))).returning({ id: documents.id });
+  // A concurrent complete-upload (or a status change) can win the race; without this
+  // check the request would still enqueue a second job and report success.
+  if (!updated.length) throw new ApiError(409, 'document_not_uploading', 'This document is no longer accepting page data.');
   await c.env.DOCUMENT_QUEUE.send({ documentId: row.id, attempt: 0, requestedAt: new Date().toISOString() });
   await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'processing_queued', message: 'All pages are registered and document processing was queued.', details: { pageCount: input.data.pageCount } });
   return c.json({ data: { documentId: row.id, status: 'queued', pageCount: input.data.pageCount } }, 202);
@@ -217,6 +221,14 @@ documentRoutes.put('/:id/transcription', async (c) => {
   const maxPages = Math.min(Math.max(Number(c.env.MAX_DOCUMENT_PAGES) || 200, 1), 200);
   const updatedPages = parsePageMarker(parsed.data.text);
   if (updatedPages.length > maxPages || new Set(updatedPages.map((page) => page.pageNumber)).size !== updatedPages.length) throw new ApiError(400, 'page_markers_invalid', `Page markers must be unique and within the ${maxPages}-page limit.`);
+  // Every stored page must come back exactly once: silently dropping or inventing a
+  // page marker would leave the review screen showing text the database does not have,
+  // and approval would then submit the stale server-side pages to Fire Counsel.
+  const storedNumbers = existingPages.map((page) => page.pageNumber);
+  const submittedNumbers = new Set(updatedPages.map((page) => page.pageNumber));
+  const missingMarkers = storedNumbers.filter((pageNumber) => !submittedNumbers.has(pageNumber));
+  const unknownMarkers = updatedPages.map((page) => page.pageNumber).filter((pageNumber) => !storedNumbers.includes(pageNumber)).sort((a, b) => a - b);
+  if (missingMarkers.length || unknownMarkers.length) throw new ApiError(422, 'page_markers_mismatch', `Saved text must keep every existing page marker exactly once. Missing page marker(s): ${missingMarkers.join(', ') || 'none'}. Unknown page marker(s): ${unknownMarkers.join(', ') || 'none'}.`);
   const current = new Map(existingPages.map((page) => [page.pageNumber, page]));
   for (const page of updatedPages) {
     const previous = current.get(page.pageNumber);
@@ -225,6 +237,14 @@ documentRoutes.put('/:id/transcription', async (c) => {
     }
     await db.insert(documentPages).values({ documentId: row.id, pageNumber: page.pageNumber, rawText: previous?.rawText || '', verifiedText: page.text, imageStorageKey: previous?.imageStorageKey || null, confidence: previous?.confidence ?? null, flags: previous?.flags || [], verificationStatus: 'human_reviewed', updatedAt: new Date() }).onConflictDoUpdate({ target: [documentPages.documentId, documentPages.pageNumber], set: { verifiedText: page.text, verificationStatus: 'human_reviewed', updatedAt: new Date() } });
   }
+  // The quality report is part of the Fire Counsel payload; recompute it from the
+  // corrected pages so approval never sends a stale report produced before the edit.
+  const mergedPages = existingPages.map((page) => {
+    const replacement = updatedPages.find((item) => item.pageNumber === page.pageNumber);
+    return { pageNumber: page.pageNumber, rawText: page.rawText, verifiedText: replacement ? replacement.text : page.verifiedText, confidence: page.confidence, flags: page.flags };
+  });
+  const qualityReport = makeQualityReport(mergedPages, row.pageCount || existingPages.length);
+  await db.update(documents).set({ qualityReport, updatedAt: new Date() }).where(eq(documents.id, row.id));
   await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'transcription_edited', message: 'Verified transcription was edited and saved.', details: { changedPageCount: updatedPages.filter((page) => current.get(page.pageNumber)?.verifiedText !== page.text).length } });
   return c.json({ data: { documentId: row.id, saved: true } });
 });

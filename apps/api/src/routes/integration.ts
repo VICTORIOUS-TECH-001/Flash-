@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { WorkerContext } from '../env';
 import { getDatabase } from '../db/client';
-import { deliveryReceipts, documents } from '../db/schema';
+import { deliveryReceipts, documents, type EngineDocumentStatus } from '../db/schema';
 import { recordEvent } from '../services/events';
 import { ApiError } from '../utils/errors';
 
@@ -42,7 +42,25 @@ integrationRoutes.post('/fire-counsel/callback', async (c) => {
   const db = getDatabase(c.env);
   const [row] = await db.select().from(documents).where(and(eq(documents.id, input.documentId), eq(documents.fireCounselSubmissionId, input.submissionId))).limit(1);
   if (!row) throw new ApiError(404, 'submission_not_found', 'The Fire Counsel submission was not found.');
-  const nextStatus = input.status === 'published' ? 'counsel_approved' : input.status === 'rejected' ? 'rejected' : 'handoff_pending';
+  const nextStatus: EngineDocumentStatus = input.status === 'published' ? 'counsel_approved' : input.status === 'rejected' ? 'rejected' : 'handoff_pending';
+  // A correctly signed callback can still be replayed or arrive out of order inside
+  // the timestamp window. Acknowledge duplicates without rewriting history, and never
+  // let a late callback regress a final decision (for example a published document
+  // back to `handoff_pending`, which offers a retry the engine can no longer perform).
+  if (row.status === nextStatus) {
+    return c.json({ data: { documentId: row.id, status: row.status, acknowledged: true, duplicate: true } });
+  }
+  const allowedTransitions: Record<EngineDocumentStatus, EngineDocumentStatus[]> = {
+    sent_to_counsel: ['counsel_approved', 'rejected', 'handoff_pending'],
+    handoff_pending: ['counsel_approved', 'rejected'],
+    rejected: ['counsel_approved'],
+    counsel_approved: [],
+    uploaded: [], queued: [], processing: [], needs_review: [], engine_approved: [], failed: [],
+  };
+  if (!allowedTransitions[row.status].includes(nextStatus)) {
+    await recordEvent(db, { documentId: row.id, eventType: 'fire_counsel_callback_ignored', message: `Ignored a Fire Counsel callback that would move the document from ${row.status} to ${nextStatus}.`, details: { reportedStatus: input.status, submissionId: input.submissionId } });
+    return c.json({ data: { documentId: row.id, status: row.status, acknowledged: true, ignored: true } });
+  }
   await db.update(documents).set({ status: nextStatus, completedAt: input.status === 'published' ? new Date(input.occurredAt) : null, updatedAt: new Date() }).where(eq(documents.id, row.id));
   await db.update(deliveryReceipts).set({ status: input.status, safeMessage: input.reason?.slice(0, 500) || `Fire Counsel reported ${input.status}.`, acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, row.deliveryId || ''));
   await recordEvent(db, { documentId: row.id, eventType: `fire_counsel_${input.status}`, message: input.status === 'published' ? 'Fire Counsel administrator approved and published the document.' : input.status === 'rejected' ? 'Fire Counsel administrator rejected the submission.' : 'Fire Counsel reported a downstream delivery issue.', details: { submissionId: input.submissionId, reason: input.reason || null, occurredAt: input.occurredAt } });
