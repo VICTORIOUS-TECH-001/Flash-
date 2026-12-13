@@ -7,7 +7,7 @@ import {
   Pencil, Plus, RefreshCw, Search, Settings, ShieldCheck, Sparkles, Upload, Users,
   X, XCircle, Zap,
 } from 'lucide-react';
-import { api } from './lib/api';
+import { api, type EngineHealth } from './lib/api';
 import { preparePages, type PreparedPage } from './lib/prepareDocument';
 import { demoDocuments, demoUser } from './lib/demo';
 import type { DocumentStatus, EngineDocument, EngineRole, EngineUser } from './types';
@@ -81,6 +81,9 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
   const [setupStatusError, setSetupStatusError] = useState('');
+  const [healthReport, setHealthReport] = useState<EngineHealth | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invitationUrl, setInvitationUrl] = useState('');
   const [page, setPage] = useState(1);
@@ -100,7 +103,7 @@ export default function App() {
   useEffect(() => {
     if (demoMode) return;
     let alive = true;
-    api.health().then(() => { if (alive) setConnected(true); }).catch(() => { if (alive) setConnected(false); });
+    api.health().then((report) => { if (alive) { setHealthReport(report); setConnected(true); } }).catch((error) => { if (alive) { setConnected(false); setHealthError(error instanceof Error ? error.message : 'Health check failed.'); } });
     api.setupStatus().then((status) => {
       if (!alive) return;
       setSetupStatusError(status.blocker === 'admin_password_missing'
@@ -190,6 +193,19 @@ export default function App() {
     }
     setDocuments((items) => items.map((doc) => doc.id === selected.id ? { ...doc, subject: subject || 'Not yet classified', level: level || 'Not yet classified' } : doc));
     setToast('Metadata updated and audit-logged.');
+  }
+
+  async function runHealthCheck() {
+    setHealthLoading(true);
+    setHealthError('');
+    try {
+      const report = await api.health();
+      setHealthReport(report);
+      setConnected(true);
+    } catch (error) {
+      setConnected(false);
+      setHealthError(error instanceof Error ? error.message : 'Health check failed.');
+    } finally { setHealthLoading(false); }
   }
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
@@ -335,9 +351,9 @@ await api.uploadPages(created.id, batch);
     setToast('Document rejected with a recorded reason.');
   }
 
-  if (!demoMode && authLoading) return <SignInScreen loading connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError} busy={loginBusy} onSubmit={handleLogin} />;
+  if (!demoMode && authLoading) return <SignInScreen loading connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError} busy={loginBusy} onSubmit={handleLogin} health={healthReport} healthLoading={healthLoading} healthError={healthError} onHealthCheck={runHealthCheck} />;
   if (!demoMode && !user && inviteToken) return <InvitationAcceptScreen onSubmit={handleAcceptInvitation} />;
-  if (!demoMode && !user) return <SignInScreen loading={false} connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError || setupStatusError} busy={loginBusy} onSubmit={handleLogin} />;
+  if (!demoMode && !user) return <SignInScreen loading={false} connected={connected} email={loginEmail} setEmail={setLoginEmail} password={loginPassword} setPassword={setLoginPassword} error={loginError || setupStatusError} busy={loginBusy} onSubmit={handleLogin} health={healthReport} healthLoading={healthLoading} healthError={healthError} onHealthCheck={runHealthCheck} />;
 
   return (
     <div className="app-shell">
@@ -453,8 +469,18 @@ function InvitationAcceptScreen({ onSubmit }: { onSubmit: (password: string) => 
   return <main className="sign-in-screen"><section className="sign-in-card"><div className="sign-in-brand"><img src="/brand/fire-counsel-flame.png" alt="" /><div><strong>FIRE COUNSEL</strong><span>DOCUMENT INTELLIGENCE ENGINE</span></div></div><div className="sign-in-mark"><ShieldCheck size={23} /></div><span className="eyebrow">PERSONAL ENGINE ACCOUNT</span><h1>Accept your invitation</h1><p>Choose a password with at least 12 characters. Your account is separate from Fire Counsel student access.</p><form onSubmit={submit}><label htmlFor="invite-password">New password</label><input id="invite-password" type="password" autoComplete="new-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} /><label htmlFor="invite-confirm">Confirm password</label><input id="invite-confirm" type="password" autoComplete="new-password" minLength={12} required value={confirm} onChange={(event) => setConfirm(event.target.value)} />{error && <div className="sign-in-error" role="alert">{error}</div>}<button className="sign-in-submit" disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}{busy ? 'Activating account…' : 'Accept invitation'}</button></form><div className="sign-in-footer"><span className="is-online"><i />Private account setup</span><small>Invite links expire after 48 hours.</small></div></section></main>;
 }
 
-function SignInScreen({ loading, connected, email, setEmail, password, setPassword, error, busy, onSubmit }:  { loading: boolean; connected: boolean; email: string; setEmail: (value: string) => void; password: string; setPassword: (value: string) => void; error: string; busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <main className="sign-in-screen"><section className="sign-in-card"><div className="sign-in-brand"><img src="/brand/fire-counsel-flame.png" alt="" /><div><strong>FIRE COUNSEL</strong><span>DOCUMENT INTELLIGENCE ENGINE</span></div></div><div className="sign-in-mark"><ShieldCheck size={23} /></div><span className="eyebrow">PRIVATE REVIEW WORKSPACE</span><h1>{loading ? 'Checking your session…' : 'Sign in to the engine'}</h1><p>Sign in with the seeded administrator account or an invited engine account. Fire Counsel student accounts and AI credentials are not used here.</p>{loading ? <div className="sign-in-loading"><LoaderCircle size={17} className="spin" /> Checking secure session</div> : <form onSubmit={onSubmit}><label htmlFor="login-email">Email address</label><input id="login-email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /><label htmlFor="login-password">Password</label><input id="login-password" type="password" autoComplete="current-password" required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} />{error && <div className="sign-in-error" role="alert">{error}</div>}<button className="sign-in-submit" type="submit" disabled={busy || !connected}>{busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}{busy ? 'Signing in…' : 'Sign in securely'}</button>{!connected && <div className="sign-in-error">Engine API is not reachable. Check the Worker and database configuration.</div>}</form>}<div className="sign-in-footer"><span className={connected ? 'is-online' : 'is-offline'}><i />{connected ? 'Engine API online' : 'Engine API offline'}</span><small>Invitations are managed by an engine administrator.</small></div></section></main>;
+function SignInScreen({ loading, connected, email, setEmail, password, setPassword, error, busy, onSubmit, health, healthLoading, healthError, onHealthCheck }: {
+  loading: boolean; connected: boolean; email: string; setEmail: (value: string) => void; password: string; setPassword: (value: string) => void;
+  error: string; busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void; health: EngineHealth | null; healthLoading: boolean; healthError: string; onHealthCheck: () => void;
+}) {
+  const healthNames: Record<string, string> = {
+    database: 'Neon database connection', schema: 'Required database tables', documentProcessing: 'Document database permissions',
+    adminAuth: 'Administrator secrets', passwordCrypto: 'Password verification', sessionCrypto: 'Session signing',
+    documentStorage: 'Document storage (R2)', processingQueue: 'Processing queue', fireCounselIntake: 'Fire Counsel integration',
+    driveIngestion: 'Google Drive integration', gmailNotifications: 'Gmail integration',
+  };
+  const healthLabel = (status: string) => status === 'ok' ? 'Ready' : status === 'failed' ? 'Failed' : status === 'missing' ? 'Missing' : status === 'not_probed' ? 'Configured · not probed' : 'Optional · not configured';
+  return <main className="sign-in-screen"><section className="sign-in-card"><div className="sign-in-brand"><img src="/brand/fire-counsel-flame.png" alt="" /><div><strong>FIRE COUNSEL</strong><span>DOCUMENT INTELLIGENCE ENGINE</span></div></div><div className="sign-in-mark"><ShieldCheck size={23} /></div><span className="eyebrow">PRIVATE REVIEW WORKSPACE</span><h1>{loading ? 'Checking your session…' : 'Sign in to the engine'}</h1><p>Sign in with the seeded administrator account or an invited engine account. Fire Counsel student accounts and AI credentials are not used here.</p>{loading ? <div className="sign-in-loading"><LoaderCircle size={17} className="spin" /> Checking secure session</div> : <form onSubmit={onSubmit}><label htmlFor="login-email">Email address</label><input id="login-email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /><label htmlFor="login-password">Password</label><input id="login-password" type="password" autoComplete="current-password" required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} />{error && <div className="sign-in-error" role="alert">{error}</div>}<button className="sign-in-submit" type="submit" disabled={busy || !connected}>{busy ? <LoaderCircle size={16} className="spin" /> : <ShieldCheck size={16} />}{busy ? 'Signing in…' : 'Sign in securely'}</button>{!connected && <div className="sign-in-error">Engine API is unreachable. Run the system check for details.</div>}</form>}<div className="sign-in-footer"><span className={connected ? 'is-online' : 'is-offline'}><i />{connected ? 'Engine API reachable' : 'Engine API unreachable'}</span><button type="button" className="health-check-button" onClick={onHealthCheck} disabled={healthLoading}>{healthLoading ? 'Checking…' : 'Run system check'}</button></div>{healthError && <div className="sign-in-error health-error" role="alert">{healthError}</div>}{health && <section className="health-report" aria-label="System health diagnostics"><div className="health-report-title"><strong>System check: {health.status === 'ok' ? 'Ready' : 'Needs attention'}</strong><small>External integrations are configuration-only checks; this does not send test requests.</small></div><div className="health-check-list">{Object.entries(health.checks).map(([key, check]) => <div className={`health-check-row health-${check.status}`} key={key}><span>{healthNames[key] || key}</span><strong>{healthLabel(check.status)}</strong>{check.missing?.length ? <small>Missing: {check.missing.join(', ')}</small> : (check.code || check.errorType) ? <small>{check.code || check.errorType}</small> : null}</div>)}</div></section>}</section></main>;
 }
 
 function roleName(role?: EngineRole) { return role === 'engine_admin' ? 'Engine administrator' : role === 'editor' ? 'Document editor' : 'Not signed in'; }
