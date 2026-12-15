@@ -27,8 +27,8 @@ export function createApp() {
     return middleware(c, next);
   });
   app.use('/api/*', bodyLimit({
-    maxSize: 24 * 1024 * 1024,
-    onError: (c) => c.json({ error: { code: 'payload_too_large', message: 'Request is larger than the configured 24 MiB limit.' } }, 413),
+    maxSize: 26 * 1024 * 1024,
+    onError: (c) => c.json({ error: { code: 'payload_too_large', message: 'Request is larger than the configured 26 MiB limit.' } }, 413),
   }));
 
   app.route('/health', healthRoutes);

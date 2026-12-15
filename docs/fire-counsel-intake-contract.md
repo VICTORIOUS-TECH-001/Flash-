@@ -46,3 +46,9 @@ A duplicate idempotent request may return the same durable job id and the same p
 ## Current behavior boundary
 
 The engine's own administrator must approve the complete transcription before initiating handoff. Fire Counsel remains authoritative for its separate decision. The existing engine callback route still uses the separately configured shared secret with timestamped HMAC signatures; callback compatibility must be confirmed with the receiver. This adapter contract has only been exercised against synthetic mocks, not Fire Counsel.
+
+## Engine behaviour after approval
+
+- The stored original PDF/DOCX/TXT is **kept** in the engine after a successful handoff (it is not deleted), because this contract sends only verified text; keeping it lets a downstream Fire Counsel delivery failure be retried through `POST /api/documents/:id/retry-handoff` without a duplicate upload.
+- A `delivery_failed` callback for the current submission moves the document back to `handoff_pending` (the retryable state) instead of being ignored, so a Fire Counsel-side indexing/publish failure can be re-delivered with the same idempotency key. `published` and `rejected` remain final.
+- `wrangler.toml` sets the proposed default `FIRE_COUNSEL_INTAKE_PATH = "/api/admin/document-intelligence/jobs"`. Confirm the real receiver path before enabling production handoff.

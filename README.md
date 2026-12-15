@@ -12,6 +12,13 @@ Standalone, private review workspace for receiving, extracting and correcting le
 
 See [`apps/api/README.md`](apps/api/README.md) for environment, free-tier cost guard, and pre-deployment requirements. The separate Neon migration is [`apps/api/migrations/0001_engine.sql`](apps/api/migrations/0001_engine.sql).
 
+## How processing works
+
+- **Upload or Drive.** Website uploads store the whole PDF/DOCX/TXT/image privately in R2. The Google Drive poller (15-minute cron plus an admin "Sync Drive now" button) imports supported files from configured folders with a read-only service account and never touches the Drive originals.
+- **Batched server-side extraction.** The Worker opens the stored original and extracts text in resumable batches of 4 pages per queue delivery. Each page is checkpointed (`extracted_at`, `extraction_batch`), so a retry or Worker restart never re-does a completed batch. The browser no longer extracts or uploads page text — this removes the old 20-page browser batch vs 10-page API limit mismatch entirely.
+- **Verification and review.** After extraction completes, a configured engine provider (or the development mock) checks pages in batches of 3. No AI confidence can approve a document.
+- **Approval and handoff.** An engine administrator confirms the complete document; the engine sends the verified text and provenance to the Fire Counsel intake contract (Bearer + idempotency key) and records the durable receipt. Fire Counsel's own administrator remains the authority that publishes to students.
+
 ## Current limitations
 
-Google Drive intake is not implemented; the scheduled poller is intentionally a no-op. Provider usage is disabled unless an engine administrator explicitly opens the cost guard; free quotas and monthly spend are not enforced or guaranteed. The Fire Counsel Bearer/idempotency pending-review request is a proposed engine-side contract only; the receiver has not been verified or deployed. The separate status callback still uses timestamped HMAC. No production database, credentials, or services are configured by this repository.
+Provider usage is disabled unless an engine administrator explicitly opens the cost guard; free quotas and monthly spend are not enforced or guaranteed. The Fire Counsel Bearer/idempotency pending-review request is a proposed engine-side contract only; the receiver has not been verified or deployed. The separate status callback still uses timestamped HMAC. No production database, credentials, or services are configured by this repository. Google Drive push notifications are not used — polling only.

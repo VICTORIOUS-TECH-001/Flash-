@@ -50,7 +50,9 @@ persist = true
 APP_ENV = "production"
 MAX_DOCUMENT_MB = "20"
 MAX_DOCUMENT_PAGES = "200"
-FIRE_COUNSEL_INTAKE_PATH = "/api/v1/admin/engine-submissions"
+GOOGLE_DRIVE_DEFAULT_CATEGORY = "Other"
+GOOGLE_DRIVE_INCLUDE_SUBFOLDERS = "false"
+FIRE_COUNSEL_INTAKE_PATH = "/api/admin/document-intelligence/jobs"
 
 # Set secrets with `wrangler secret put` (never place values here):
 # DATABASE_URL, CREDENTIAL_ENCRYPTION_KEY, BOOTSTRAP_TOKEN,

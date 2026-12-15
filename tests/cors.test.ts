@@ -9,9 +9,11 @@ import { createApp } from '../apps/api/src/app';
 
 async function makeDatabase() {
   const pg = new PGlite();
-  let migration = await readFile(new URL('../apps/api/migrations/0001_engine.sql', import.meta.url), 'utf8');
-  migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
-  await pg.exec(migration);
+  for (const file of ['0001_engine.sql', '0002_document_intelligence.sql']) {
+    let migration = await readFile(new URL(`../apps/api/migrations/${file}`, import.meta.url), 'utf8');
+    migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
+    await pg.exec(migration);
+  }
   const env = {
     APP_ENV: 'test',
     DATABASE_URL: 'pglite://in-memory-only',

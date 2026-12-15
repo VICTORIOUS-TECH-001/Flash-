@@ -17,6 +17,7 @@ export type DocumentPage = {
   verifiedText: string;
   confidence: number | null;
   flags: string[];
+  extractionStatus?: 'extracted' | 'pending';
   imageUrl?: string | null;
 };
 

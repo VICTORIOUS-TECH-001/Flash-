@@ -1,8 +1,9 @@
 import type { EngineDocument, EngineUser } from '../types';
-import type { PreparedPage } from './prepareDocument';
 
 export type EngineSession = { user: EngineUser; demo: boolean };
 export type EngineHealth = { status: 'ok' | 'degraded'; checks: Record<string, { status: string; code?: string; errorType?: string; missing?: string[] }> };
+export type IntegrationStatus = { fireCounsel: boolean; drive: boolean; gmail: boolean; driveIncludeSubfolders: boolean };
+export type DriveSyncSummary = { configured: boolean; foldersScanned: number; filesSeen: number; imported: number; skipped: number; errors: number; documentsQueued: string[] };
 export type ProviderSetting = { id: string; provider: 'anthropic' | 'gemini' | 'openai_compatible'; displayName: string; model: string; baseUrl: string | null; enabled: boolean; allowPaid: boolean; keyConfigured: boolean };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -65,15 +66,16 @@ export const api = {
     const result = await request<{ data: EngineDocument }>('/api/documents', { method: 'POST', body: form });
     return result.data;
   },
-  async uploadPages(id: string, pages: PreparedPage[]): Promise<void> {
-    await request(`/api/documents/${encodeURIComponent(id)}/pages`, {
-      method: 'POST', body: JSON.stringify({ pages }),
-    });
+  async startProcessing(id: string): Promise<void> {
+    await request(`/api/documents/${encodeURIComponent(id)}/start`, { method: 'POST', body: '{}' });
   },
-  async completeUpload(id: string, pageCount: number): Promise<void> {
-    await request(`/api/documents/${encodeURIComponent(id)}/complete-upload`, {
-      method: 'POST', body: JSON.stringify({ pageCount }),
-    });
+  async integrationStatus(): Promise<IntegrationStatus> {
+    const result = await request<{ data: IntegrationStatus }>('/api/integrations/status');
+    return result.data;
+  },
+  async syncGoogleDrive(): Promise<DriveSyncSummary> {
+    const result = await request<{ data: DriveSyncSummary }>('/api/integrations/google-drive/sync', { method: 'POST', body: '{}' });
+    return result.data;
   },
   async sourceUrl(id: string): Promise<string> {
     return `/api/documents/${encodeURIComponent(id)}/source`;

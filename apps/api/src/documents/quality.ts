@@ -1,4 +1,10 @@
-import type { PageUpload } from './file-validation';
+export type QualityPageInput = {
+  pageNumber: number;
+  rawText: string;
+  verifiedText: string;
+  confidence: number | null;
+  flags: string[];
+};
 
 const numberTokens = (text: string): string[] => text.match(/\b(?:\d+(?:\.\d+)?|\d+\([A-Za-z0-9ivx]+\))\b/g) || [];
 const citationTokens = (text: string): string[] => text.match(/\b(?:NWLR|LPELR|SC|CA|All FWLR|FHC|CH|WACA)\b[^\n,;]{0,70}/gi) || [];
@@ -23,7 +29,7 @@ export function comparePage(rawText: string, verifiedText: string, providerFlags
   };
 }
 
-export function makeQualityReport(pages: Array<PageUpload & { verifiedText: string; confidence: number | null; flags: string[] }>, expectedPageCount: number) {
+export function makeQualityReport(pages: QualityPageInput[], expectedPageCount: number) {
   const pageNumbers = new Set(pages.map((page) => page.pageNumber));
   const missingPages = Array.from({ length: expectedPageCount }, (_, index) => index + 1).filter((number) => !pageNumbers.has(number));
   const flaggedPages = pages.filter((page) => page.flags.length).map((page) => ({ page: page.pageNumber, flags: page.flags }));

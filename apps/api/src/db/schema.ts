@@ -56,7 +56,7 @@ export const documents = pgTable('engine_documents', {
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   warnings: jsonb('warnings').$type<string[]>().notNull().default([]),
   qualityReport: jsonb('quality_report').$type<Record<string, unknown>>().notNull().default({}),
-  createdBy: text('created_by').notNull().references(() => engineUsers.id),
+  createdBy: text('created_by').references(() => engineUsers.id),
   engineApprovedBy: text('engine_approved_by').references(() => engineUsers.id),
   engineApprovedAt: timestamp('engine_approved_at', { withTimezone: true }),
   deliveryId: text('delivery_id'),
@@ -82,6 +82,8 @@ export const documentPages = pgTable('engine_document_pages', {
   confidence: integer('confidence'),
   flags: jsonb('flags').$type<string[]>().notNull().default([]),
   verificationStatus: text('verification_status').notNull().default('pending'),
+  extractedAt: timestamp('extracted_at', { withTimezone: true }),
+  extractionBatch: integer('extraction_batch'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [primaryKey({ columns: [table.documentId, table.pageNumber] }), index('engine_pages_flags_idx').on(table.documentId, table.verificationStatus)]);
 
@@ -116,7 +118,7 @@ export const providerSettings = pgTable('engine_provider_settings', {
   enabled: boolean('enabled').notNull().default(true),
   priority: integer('priority').notNull().default(100),
   allowPaid: boolean('allow_paid').notNull().default(false),
-  createdBy: text('created_by').notNull().references(() => engineUsers.id),
+  createdBy: text('created_by').references(() => engineUsers.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index('engine_provider_settings_enabled_idx').on(table.enabled, table.priority)]);
@@ -140,7 +142,25 @@ export const deliveryReceipts = pgTable('engine_delivery_receipts', {
   acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
 }, (table) => [index('engine_delivery_receipts_doc_idx').on(table.documentId, table.submittedAt)]);
 
+export type DriveFileStatus = 'imported' | 'skipped_unsupported' | 'skipped_too_large' | 'skipped_duplicate' | 'error';
+
+export const driveFiles = pgTable('engine_drive_files', {
+  driveFileId: text('drive_file_id').primaryKey(),
+  folderId: text('folder_id').notNull(),
+  name: text('name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  revision: text('revision').notNull(),
+  sizeBytes: integer('size_bytes'),
+  documentId: text('document_id').references(() => documents.id, { onDelete: 'set null' }),
+  status: text('status').$type<DriveFileStatus>().notNull().default('imported'),
+  pendingRevision: text('pending_revision'),
+  lastErrorCode: text('last_error_code'),
+  firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
+  lastImportedAt: timestamp('last_imported_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index('engine_drive_files_folder_idx').on(table.folderId), index('engine_drive_files_document_idx').on(table.documentId)]);
+
 export const schema = {
   engineUsers, engineSessions, engineInvitations, documents, documentPages,
-  transcriptionRevisions, documentEvents, providerSettings, driveCursors, deliveryReceipts,
+  transcriptionRevisions, documentEvents, providerSettings, driveCursors, driveFiles, deliveryReceipts,
 };

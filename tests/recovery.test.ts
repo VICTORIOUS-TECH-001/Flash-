@@ -10,9 +10,11 @@ import { purgeExpiredSessions, recoverStaleJobs } from '../apps/api/src/services
 describe('scheduled stale-job recovery query', () => {
   it('runs against the shipped migration when there are no pending documents', async () => {
     const pg = new PGlite();
-    let migration = await readFile(new URL('../apps/api/migrations/0001_engine.sql', import.meta.url), 'utf8');
-    migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
-    await pg.exec(migration);
+    for (const file of ['0001_engine.sql', '0002_document_intelligence.sql']) {
+      let migration = await readFile(new URL(`../apps/api/migrations/${file}`, import.meta.url), 'utf8');
+      migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
+      await pg.exec(migration);
+    }
     const sent: ProcessingMessage[] = [];
     const env = {
       APP_ENV: 'test', DATABASE_URL: 'pglite://in-memory-only', DB: drizzle(pg, { schema }),
@@ -28,9 +30,11 @@ describe('scheduled stale-job recovery query', () => {
 
   it('re-queues a processing document whose lease has expired', async () => {
     const pg = new PGlite();
-    let migration = await readFile(new URL('../apps/api/migrations/0001_engine.sql', import.meta.url), 'utf8');
-    migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
-    await pg.exec(migration);
+    for (const file of ['0001_engine.sql', '0002_document_intelligence.sql']) {
+      let migration = await readFile(new URL(`../apps/api/migrations/${file}`, import.meta.url), 'utf8');
+      migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
+      await pg.exec(migration);
+    }
     const db = drizzle(pg, { schema });
     const sent: ProcessingMessage[] = [];
     const env = {
@@ -58,9 +62,11 @@ describe('scheduled stale-job recovery query', () => {
 describe('scheduled session cleanup', () => {
   it('removes expired sessions and keeps live ones', async () => {
     const pg = new PGlite();
-    let migration = await readFile(new URL('../apps/api/migrations/0001_engine.sql', import.meta.url), 'utf8');
-    migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
-    await pg.exec(migration);
+    for (const file of ['0001_engine.sql', '0002_document_intelligence.sql']) {
+      let migration = await readFile(new URL(`../apps/api/migrations/${file}`, import.meta.url), 'utf8');
+      migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
+      await pg.exec(migration);
+    }
     const db = drizzle(pg, { schema });
     const env = { APP_ENV: 'test', DATABASE_URL: 'pglite://in-memory-only', DB: db } as unknown as EngineBindings;
     try {
