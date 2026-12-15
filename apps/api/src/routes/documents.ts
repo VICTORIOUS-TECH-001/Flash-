@@ -7,11 +7,12 @@ import { documents, documentPages, documentEvents, deliveryReceipts, transcripti
 import { requireEngineAdmin, requireUser } from '../auth/session';
 import { randomToken } from '../auth/crypto';
 import { recordEvent } from '../services/events';
-import { validateDocumentFile, validatePageUpload, MAX_TEXT_CHARS } from '../documents/file-validation';
+import { validateDocumentFile, MAX_TEXT_CHARS } from '../documents/file-validation';
 import { makeQualityReport } from '../documents/quality';
 import { submitToFireCounsel, type EngineSubmission } from '../integrations/fire-counsel';
 import { notifyEngineAdmins } from '../integrations/notifications';
 import { ApiError } from '../utils/errors';
+import { runInBackground } from '../utils/background';
 
 export const documentRoutes = new Hono<WorkerContext>();
 const categorySchema = z.string().trim().min(2).max(60);
@@ -34,7 +35,11 @@ function safeDocument(row: typeof documents.$inferSelect, pages: Array<typeof do
     rawText: pages.map((page) => `[Page ${page.pageNumber}]\n${page.rawText}`).join('\n\n'),
     verifiedText: pages.map((page) => `[Page ${page.pageNumber}]\n${page.verifiedText}`).join('\n\n'),
     flags: [...new Set([...row.warnings, ...pages.flatMap((page) => page.flags)])],
-    pages: pages.map((page) => ({ pageNumber: page.pageNumber, rawText: page.rawText, verifiedText: page.verifiedText, confidence: page.confidence, flags: page.flags, imageUrl: page.imageStorageKey && !['sent_to_counsel', 'counsel_approved'].includes(row.status) ? `/api/documents/${encodeURIComponent(row.id)}/pages/${page.pageNumber}/image` : null })),
+    pages: pages.map((page) => ({
+      pageNumber: page.pageNumber, rawText: page.rawText, verifiedText: page.verifiedText, confidence: page.confidence, flags: page.flags,
+      extractionStatus: page.extractedAt ? 'extracted' : 'pending',
+      imageUrl: page.imageStorageKey ? `/api/documents/${encodeURIComponent(row.id)}/pages/${page.pageNumber}/image` : null,
+    })),
     sourceReference: row.sourceReference,
     deliveryId: row.deliveryId,
     fireCounselSubmissionId: row.fireCounselSubmissionId,
@@ -59,20 +64,10 @@ function parsePageMarker(text: string): Array<{ pageNumber: number; text: string
   }));
 }
 
-function decodePageImage(base64: string, mime: string): Uint8Array {
-  let bytes: Uint8Array;
-  try { bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)); } catch { throw new ApiError(400, 'page_image_invalid', 'The page preview is not valid base64.'); }
-  const starts = (...signature: number[]) => signature.every((part, index) => bytes[index] === part);
-  const valid = mime === 'image/jpeg' ? starts(0xff, 0xd8, 0xff)
-    : mime === 'image/png' ? starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
-      : mime === 'image/webp' ? String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP' : false;
-  if (!valid) throw new ApiError(415, 'page_image_signature_mismatch', 'Page preview bytes do not match the image type.');
-  return bytes;
-}
-
 function toTimeSafeFileName(name: string) { return name.replace(/[^\w .-]/g, '_').replace(/\s+/g, ' ').slice(0, 180) || 'source-document'; }
 
-// Intake stores the original privately and waits for page preparation before queueing.
+// Intake stores the original privately; the Worker extracts page text from it in
+// resumable batches after queueing.
 documentRoutes.post('/', async (c) => {
   const actor = await requireUser(c);
   const form = await c.req.formData().catch(() => null);
@@ -108,7 +103,7 @@ documentRoutes.post('/', async (c) => {
     if (isDuplicate) throw new ApiError(409, 'duplicate_document', 'This exact source file is already in the engine. Check the existing review item.');
     throw error;
   }
-  void notifyEngineAdmins(c.env, 'upload_received', { title, documentId: id, status: 'uploaded', source: 'Website upload', detail: `Category: ${category.data}` });
+  runInBackground(c, notifyEngineAdmins(c.env, 'upload_received', { title, documentId: id, status: 'uploaded', source: 'Website upload', detail: `Category: ${category.data}` }));
   return c.json({ data: safeDocument({
     id, title, fileName: checked.fileName, mimeType: checked.mimeType, sizeBytes: checked.size,
     sha256: checked.sha256, storageKey: key, category: category.data, source: 'website',
@@ -164,52 +159,34 @@ documentRoutes.get('/:id/source', async (c) => {
   return c.body(object.body);
 });
 
-documentRoutes.post('/:id/pages', async (c) => {
+// Queue the stored original for server-side batched extraction. A document can be
+// queued as soon as its original is stored; retrying this call while it is still
+// queued returns 202 without creating a second job.
+documentRoutes.post('/:id/start', async (c) => {
   const actor = await requireUser(c);
   const { db, row } = await loadDocument(c.env, c.req.param('id'));
-  if (row.status !== 'uploaded') throw new ApiError(409, 'document_locked', 'Page data can only be added before processing starts.');
-  const parsed = await c.req.json().catch(() => null) as { pages?: unknown } | null;
-  const maxPages = Math.min(Math.max(Number(c.env.MAX_DOCUMENT_PAGES) || 200, 1), 200);
-  const pages = validatePageUpload(parsed?.pages, maxPages);
-  const stored = [] as Array<{ pageNumber: number; rawText: string; verifiedText: string; imageStorageKey: string | null; confidence: null; flags: string[]; verificationStatus: string; updatedAt: Date }>;
-  for (const page of pages) {
-    let imageStorageKey: string | null = null;
-    if (page.imageBase64 && page.imageMimeType) {
-      const bytes = decodePageImage(page.imageBase64, page.imageMimeType);
-      imageStorageKey = `pages/${row.id}/${page.pageNumber}.${page.imageMimeType === 'image/png' ? 'png' : page.imageMimeType === 'image/webp' ? 'webp' : 'jpg'}`;
-      await c.env.DOCUMENTS.put(imageStorageKey, bytes, { httpMetadata: { contentType: page.imageMimeType, cacheControl: 'private, no-store' }, customMetadata: { documentId: row.id, pageNumber: String(page.pageNumber) } });
-    }
-    const values = { documentId: row.id, pageNumber: page.pageNumber, rawText: page.rawText, verifiedText: page.rawText, imageStorageKey, confidence: null, flags: [] as string[], verificationStatus: 'pending', updatedAt: new Date() };
-    await db.insert(documentPages).values(values).onConflictDoUpdate({ target: [documentPages.documentId, documentPages.pageNumber], set: { rawText: values.rawText, verifiedText: values.verifiedText, imageStorageKey: values.imageStorageKey, updatedAt: values.updatedAt } });
-    stored.push(values);
-  }
-  const current = await db.select({ pageCount: documents.pageCount }).from(documents).where(eq(documents.id, row.id)).limit(1);
-  await db.update(documents).set({ pageCount: Math.max(current[0]?.pageCount || 0, ...pages.map((item) => item.pageNumber)), progress: Math.min(85, Math.max(row.progress, 5)), updatedAt: new Date() }).where(eq(documents.id, row.id));
-  await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'page_data_received', message: 'Source pages and text-layer extraction received.', details: { pageNumbers: pages.map((item) => item.pageNumber) } });
-  return c.json({ data: { documentId: row.id, receivedPageNumbers: pages.map((item) => item.pageNumber), complete: false } }, 202);
+  if (row.status === 'queued') return c.json({ data: { documentId: row.id, status: 'queued' } }, 202);
+  if (row.status !== 'uploaded') throw new ApiError(409, 'document_not_startable', 'This document was already queued for processing.');
+  const updated = await db.update(documents).set({ status: 'queued', progress: 5, updatedAt: new Date() }).where(and(eq(documents.id, row.id), eq(documents.status, 'uploaded'))).returning({ id: documents.id });
+  if (!updated.length) throw new ApiError(409, 'document_not_startable', 'This document was already queued for processing.');
+  await c.env.DOCUMENT_QUEUE.send({ documentId: row.id, attempt: 0, requestedAt: new Date().toISOString() });
+  await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'processing_queued', message: 'The stored source was queued for batched server-side extraction.', details: { maxExtractionBatchPages: 4 } });
+  return c.json({ data: { documentId: row.id, status: 'queued' } }, 202);
 });
 
+// Backwards-compatible alias: older clients called this once page text had been
+// collected in the browser. The browser no longer sends page text; this simply
+// queues the stored original.
 documentRoutes.post('/:id/complete-upload', async (c) => {
   const actor = await requireUser(c);
-  const maxPages = Math.min(Math.max(Number(c.env.MAX_DOCUMENT_PAGES) || 200, 1), 200);
-  const expectedSchema = z.object({ pageCount: z.number().int().min(1).max(maxPages) });
-  const input = expectedSchema.safeParse(await c.req.json().catch(() => null));
-  if (!input.success) throw new ApiError(400, 'page_count_invalid', `Page count must be between 1 and ${maxPages}.`);
   const { db, row } = await loadDocument(c.env, c.req.param('id'));
+  if (row.status === 'queued') return c.json({ data: { documentId: row.id, status: 'queued', pageCount: row.pageCount } }, 202);
   if (row.status !== 'uploaded') throw new ApiError(409, 'document_not_uploading', 'This document is no longer accepting page data.');
-  const pages = await db.select({ pageNumber: documentPages.pageNumber, rawText: documentPages.rawText }).from(documentPages).where(eq(documentPages.documentId, row.id)).orderBy(asc(documentPages.pageNumber));
-  if (pages.reduce((sum, item) => sum + item.rawText.length, 0) > MAX_TEXT_CHARS) throw new ApiError(413, 'document_text_too_large', 'The complete extracted document exceeds the two million character limit.');
-  const present = new Set(pages.map((item) => item.pageNumber));
-  const missing = Array.from({ length: input.data.pageCount }, (_, index) => index + 1).filter((pageNo) => !present.has(pageNo));
-  const outside = pages.some((item) => item.pageNumber > input.data.pageCount);
-  if (missing.length || outside) throw new ApiError(422, 'page_sequence_incomplete', `All ${input.data.pageCount} source pages must be uploaded in order before processing. Missing page(s): ${missing.slice(0, 12).join(', ') || 'none'}.`);
-  const updated = await db.update(documents).set({ status: 'queued', progress: 8, pageCount: input.data.pageCount, updatedAt: new Date() }).where(and(eq(documents.id, row.id), eq(documents.status, 'uploaded'))).returning({ id: documents.id });
-  // A concurrent complete-upload (or a status change) can win the race; without this
-  // check the request would still enqueue a second job and report success.
+  const updated = await db.update(documents).set({ status: 'queued', progress: 5, updatedAt: new Date() }).where(and(eq(documents.id, row.id), eq(documents.status, 'uploaded'))).returning({ id: documents.id });
   if (!updated.length) throw new ApiError(409, 'document_not_uploading', 'This document is no longer accepting page data.');
   await c.env.DOCUMENT_QUEUE.send({ documentId: row.id, attempt: 0, requestedAt: new Date().toISOString() });
-  await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'processing_queued', message: 'All pages are registered and document processing was queued.', details: { pageCount: input.data.pageCount } });
-  return c.json({ data: { documentId: row.id, status: 'queued', pageCount: input.data.pageCount } }, 202);
+  await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'processing_queued', message: 'The stored source was queued for batched server-side extraction.' });
+  return c.json({ data: { documentId: row.id, status: 'queued', pageCount: row.pageCount } }, 202);
 });
 
 documentRoutes.put('/:id/transcription', async (c) => {
@@ -267,7 +244,7 @@ documentRoutes.post('/:id/reprocess', async (c) => {
   if (!['failed', 'needs_review'].includes(row.status)) throw new ApiError(409, 'document_not_reprocessable', 'Only failed or review-stage documents can be reprocessed.');
   await db.update(documents).set({ status: 'queued', progress: 5, lastErrorCode: null, updatedAt: new Date() }).where(eq(documents.id, row.id));
   await c.env.DOCUMENT_QUEUE.send({ documentId: row.id, attempt: 0, requestedAt: new Date().toISOString() });
-  await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'reprocessing_requested', message: 'An engine reviewer requested bounded reprocessing.' });
+  await recordEvent(db, { documentId: row.id, actorId: actor.id, eventType: 'reprocessing_requested', message: 'An engine reviewer requested bounded reprocessing. Pages already extracted are kept and not re-read.' });
   return c.json({ data: { documentId: row.id, status: 'queued' } }, 202);
 });
 
@@ -290,6 +267,7 @@ documentRoutes.post('/:id/approve', async (c) => {
   if (row.status !== 'needs_review') throw new ApiError(409, 'document_not_awaiting_review', 'Only a complete document waiting for review can be approved.');
   const expectedPageCount = row.pageCount || 0;
   if (!expectedPageCount || pages.length !== expectedPageCount || pages.some((page, index) => page.pageNumber !== index + 1)) throw new ApiError(422, 'pages_incomplete', 'Every source page must be present in order before approval.');
+  if (pages.some((page) => !page.extractedAt)) throw new ApiError(422, 'extraction_incomplete', 'Every page must finish extraction before approval.');
   if (pages.some((page) => !page.verifiedText.trim())) throw new ApiError(422, 'transcription_incomplete', 'Every page needs a readable transcription or a documented illegible-page marker before approval.');
   const deliveryId = row.deliveryId || crypto.randomUUID();
   const now = new Date();
@@ -326,20 +304,16 @@ documentRoutes.post('/:id/approve', async (c) => {
     await db.update(documents).set({ status: 'sent_to_counsel', fireCounselSubmissionId: receipt.submissionId, updatedAt: new Date() }).where(eq(documents.id, row.id));
     await db.update(deliveryReceipts).set({ status: 'received', fireCounselId: receipt.submissionId, safeMessage: 'Fire Counsel returned a durable pending-review receipt.', acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, deliveryId));
     await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_received', message: 'Fire Counsel durably received the submission for its separate administrator review.', details: { submissionId: receipt.submissionId } });
-    void notifyEngineAdmins(c.env, 'fire_counsel_received', { title: row.title, documentId: row.id, status: 'pending_admin_review', source: 'Fire Counsel', detail: `Job ID: ${receipt.submissionId}` });
-    // Delete only after the receiving API confirms that original bytes and review data
-    // have been durably staged. Keep the audit/transcription data in the engine DB.
-    const cleanup = await Promise.allSettled([
-      c.env.DOCUMENTS.delete(row.storageKey),
-      ...pages.map((page) => page.imageStorageKey ? c.env.DOCUMENTS.delete(page.imageStorageKey) : Promise.resolve()),
-    ]);
-    if (cleanup.some((result) => result.status === 'rejected')) await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'source_cleanup_pending', message: 'Fire Counsel receipt is durable; one or more temporary source objects remain for later cleanup.', details: { submissionId: receipt.submissionId } });
+    runInBackground(c, notifyEngineAdmins(c.env, 'fire_counsel_received', { title: row.title, documentId: row.id, status: 'pending_admin_review', source: 'Fire Counsel', detail: `Job ID: ${receipt.submissionId}` }));
+    // The original PDF/DOCX stays in the engine: the intake contract sends only the
+    // verified text, and keeping the source means a downstream Fire Counsel delivery
+    // failure can be retried without asking for a duplicate upload.
     return c.json({ data: { documentId: row.id, status: 'sent_to_counsel', receipt } }, 202);
   } catch (error) {
     const code = error instanceof ApiError ? error.code : 'fire_counsel_unavailable';
     await db.update(deliveryReceipts).set({ status: 'retryable', responseCode: code, safeMessage: error instanceof ApiError ? error.message : 'Fire Counsel handoff failed; the source remains stored.' }).where(eq(deliveryReceipts.id, deliveryId));
     await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_handoff_failed', message: 'Engine approval is recorded; delivery requires a safe retry.', details: { code } });
-    void notifyEngineAdmins(c.env, 'fire_counsel_failed', { title: row.title, documentId: row.id, status: 'handoff_pending', source: 'Fire Counsel', detail: code });
+    runInBackground(c, notifyEngineAdmins(c.env, 'fire_counsel_failed', { title: row.title, documentId: row.id, status: 'handoff_pending', source: 'Fire Counsel', detail: code }));
     return c.json({ data: { documentId: row.id, status: 'handoff_pending', retryable: true }, warning: error instanceof ApiError ? error.message : 'Fire Counsel handoff failed; the original is retained.' }, 202);
   }
 });
@@ -365,8 +339,6 @@ documentRoutes.post('/:id/retry-handoff', async (c) => {
   await db.update(documents).set({ status: 'sent_to_counsel', fireCounselSubmissionId: receipt.submissionId, updatedAt: new Date() }).where(eq(documents.id, row.id));
   await db.update(deliveryReceipts).set({ status: 'received', fireCounselId: receipt.submissionId, safeMessage: 'Fire Counsel returned a durable pending-review receipt.', acknowledgedAt: new Date() }).where(eq(deliveryReceipts.id, row.deliveryId));
   await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'fire_counsel_handoff_retried', message: 'Fire Counsel delivery retry received a durable receipt.' });
-  void notifyEngineAdmins(c.env, 'fire_counsel_received', { title: row.title, documentId: row.id, status: 'pending_admin_review', source: 'Fire Counsel', detail: `Job ID: ${receipt.submissionId}` });
-  const cleanup = await Promise.allSettled([c.env.DOCUMENTS.delete(row.storageKey), ...pages.map((page) => page.imageStorageKey ? c.env.DOCUMENTS.delete(page.imageStorageKey) : Promise.resolve())]);
-  if (cleanup.some((result) => result.status === 'rejected')) await recordEvent(db, { documentId: row.id, actorId: admin.id, eventType: 'source_cleanup_pending', message: 'Fire Counsel receipt is durable; one or more temporary source objects remain for later cleanup.' });
+  runInBackground(c, notifyEngineAdmins(c.env, 'fire_counsel_received', { title: row.title, documentId: row.id, status: 'pending_admin_review', source: 'Fire Counsel', detail: `Job ID: ${receipt.submissionId}` }));
   return c.json({ data: { documentId: row.id, status: 'sent_to_counsel', receipt } }, 202);
 });

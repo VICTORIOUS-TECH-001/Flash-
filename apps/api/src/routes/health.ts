@@ -1,10 +1,12 @@
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { getDatabase } from '../db/client';
-import { documents, engineUsers } from '../db/schema';
+import { documents, documentPages, driveFiles, engineUsers } from '../db/schema';
 import type { WorkerContext } from '../env';
 import { checkPasswordCryptoSupport, checkSessionCryptoSupport } from '../auth/crypto';
 import { safeErrorDiagnostics } from '../utils/errors';
+import { gmailConfigured } from '../integrations/gmail';
+import { parseServiceAccount } from '../integrations/google-auth';
 
 export const healthRoutes = new Hono<WorkerContext>();
 type Check = { status: 'ok' | 'failed' | 'missing' | 'not_configured' | 'not_probed'; code?: string; errorType?: string; missing?: string[] };
@@ -19,9 +21,9 @@ healthRoutes.get('/', async (c) => {
     sessionCrypto: { status: 'failed' },
     documentStorage: { status: c.env.DOCUMENTS ? 'ok' : 'missing' },
     processingQueue: { status: c.env.DOCUMENT_QUEUE ? 'ok' : 'missing' },
-    fireCounselIntake: { status: c.env.FIRE_COUNSEL_API_BASE_URL && c.env.FIRE_COUNSEL_API_SECRET ? 'not_probed' : 'not_configured' },
-    driveIngestion: { status: c.env.GOOGLE_SERVICE_ACCOUNT_JSON && c.env.GOOGLE_DRIVE_FOLDER_IDS ? 'not_probed' : 'not_configured' },
-    gmailNotifications: { status: c.env.GMAIL_OAUTH_CLIENT_ID && c.env.GMAIL_OAUTH_CLIENT_SECRET && c.env.GMAIL_OAUTH_REFRESH_TOKEN ? 'not_probed' : 'not_configured' },
+    fireCounselIntake: { status: c.env.FIRE_COUNSEL_API_BASE_URL && c.env.FIRE_COUNSEL_API_SECRET && c.env.FIRE_COUNSEL_INTAKE_PATH ? 'not_probed' : 'not_configured' },
+    driveIngestion: { status: parseServiceAccount(c.env.GOOGLE_SERVICE_ACCOUNT_JSON) && c.env.GOOGLE_DRIVE_FOLDER_IDS?.trim() ? 'not_probed' : 'not_configured' },
+    gmailNotifications: { status: gmailConfigured(c.env) ? 'not_probed' : 'not_configured' },
   };
 
   const missingAdminSecrets = [
@@ -47,9 +49,12 @@ healthRoutes.get('/', async (c) => {
     const db = getDatabase(c.env);
     await db.execute(sql`SELECT 1 AS connected`);
     checks.database = { status: 'ok' };
-    // Read the tables and columns used for authentication and document work.
+    // Read the tables and columns used for authentication and document work,
+    // including the checkpoints and Drive registry added by 0002_document_intelligence.sql.
     await db.select({ id: engineUsers.id, active: engineUsers.active }).from(engineUsers).limit(1);
     await db.select({ id: documents.id, status: documents.status, leaseUntil: documents.leaseUntil, updatedAt: documents.updatedAt }).from(documents).limit(1);
+    await db.select({ documentId: documentPages.documentId, extractedAt: documentPages.extractedAt, extractionBatch: documentPages.extractionBatch }).from(documentPages).limit(1);
+    await db.select({ driveFileId: driveFiles.driveFileId }).from(driveFiles).limit(1);
     checks.schema = { status: 'ok' };
 
     const result = await db.execute(sql`SELECT

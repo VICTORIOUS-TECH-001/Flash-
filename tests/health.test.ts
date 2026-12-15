@@ -11,9 +11,11 @@ import { errorResponse } from '../apps/api/src/utils/errors';
 async function makeDatabase(migrated: boolean) {
   const pg = new PGlite();
   if (migrated) {
-    let migration = await readFile(new URL('../apps/api/migrations/0001_engine.sql', import.meta.url), 'utf8');
-    migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
-    await pg.exec(migration);
+    for (const file of ['0001_engine.sql', '0002_document_intelligence.sql']) {
+      let migration = await readFile(new URL(`../apps/api/migrations/${file}`, import.meta.url), 'utf8');
+      migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
+      await pg.exec(migration);
+    }
   }
   const env = {
     APP_ENV: 'test',
@@ -48,6 +50,29 @@ describe('runtime database readiness and diagnostics', () => {
         database: { status: 'ok' }, schema: { status: 'ok' }, adminAuth: { status: 'ok' },
         passwordCrypto: { status: 'ok' }, sessionCrypto: { status: 'ok' },
       });
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it('returns degraded readiness when only the first migration is applied (0002 objects missing)', async () => {
+    const pg = new PGlite();
+    try {
+      let migration = await readFile(new URL('../apps/api/migrations/0001_engine.sql', import.meta.url), 'utf8');
+      migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
+      await pg.exec(migration);
+      const env = {
+        APP_ENV: 'test', DATABASE_URL: 'pglite://in-memory-only',
+        ADMIN_PASSWORD: 'synthetic-admin-password-01', ADMIN_SESSION_SECRET: 'synthetic-session-secret-01',
+        DOCUMENTS: {} as EngineBindings['DOCUMENTS'], DOCUMENT_QUEUE: {} as EngineBindings['DOCUMENT_QUEUE'],
+        DB: drizzle(pg, { schema }),
+      } as unknown as EngineBindings;
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const response = await createApp().request('/health', {}, env);
+      expect(response.status).toBe(503);
+      const body = await response.json() as { status: string; configured: { database: boolean } };
+      expect(body.status).toBe('degraded');
+      expect(body.configured.database).toBe(false);
     } finally {
       await pg.close();
     }

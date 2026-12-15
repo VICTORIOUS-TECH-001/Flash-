@@ -1,10 +1,10 @@
+import { and, eq, inArray } from 'drizzle-orm';
 import { createApp } from './app';
 import type { EngineBindings, ProcessingMessage } from './env';
 import { processDocumentMessage } from './services/processor';
 import { pollDriveSources } from './integrations/google-drive';
 import { getDatabase } from './db/client';
 import { documents } from './db/schema';
-import { eq } from 'drizzle-orm';
 import { recordEvent } from './services/events';
 import { purgeExpiredSessions, recoverStaleJobs } from './services/recovery';
 import { safeErrorDiagnostics } from './utils/errors';
@@ -27,26 +27,27 @@ export default {
         }
         message.ack();
       } catch (error) {
-        // Release the processing lease so the queue's own retry (or the scheduled
-        // recovery job) can reclaim this job. Without this, the re-delivered message
-        // fails its claim because the lease is still held, wasting retries and leaving
-        // the document stuck in `processing` until the lease expires.
-        try {
-          const db = getDatabase(env);
-          await db.update(documents).set({ leaseToken: null, leaseUntil: null, status: 'queued' }).where(eq(documents.id, message.body.documentId));
-        } catch { /* best-effort; the scheduled recovery job will reclaim the lease */ }
         const code = error instanceof Error && 'code' in error ? String((error as Error & { code?: string }).code).slice(0, 80) : 'PROCESSING_FAILED';
         console.error('Document job failed safely', { documentId: message.body.documentId, code });
-        if (message.attempts >= 4) {
+        try {
           const db = getDatabase(env);
-          await db.update(documents).set({ status: 'failed', lastErrorCode: code, leaseToken: null, leaseUntil: null, updatedAt: new Date() }).where(eq(documents.id, message.body.documentId));
-          await recordEvent(db, { documentId: message.body.documentId, eventType: 'processing_failed', message: 'Bounded processing retries were exhausted; a human can inspect and retry this job.', details: { code, attempts: message.attempts } });
-          const [failed] = await db.select({ title: documents.title, source: documents.source }).from(documents).where(eq(documents.id, message.body.documentId)).limit(1);
-          if (failed) await notifyEngineAdmins(env, 'processing_failed', { title: failed.title, documentId: message.body.documentId, status: 'failed', source: failed.source === 'google_drive' ? 'Google Drive' : 'Website', detail: code });
-          message.ack();
-        } else {
-          message.retry({ delaySeconds: Math.min(30 * 2 ** Math.min(message.attempts, 5), 900) });
-        }
+          const exhausted = message.attempts >= 4;
+          // Release only a live processing lease. A document that was rejected or
+          // already finished while this delivery was failing must not be reopened.
+          const where = exhausted
+            ? and(eq(documents.id, message.body.documentId), inArray(documents.status, ['processing', 'queued']))
+            : and(eq(documents.id, message.body.documentId), eq(documents.status, 'processing'));
+          const updated = await db.update(documents).set(exhausted
+            ? { status: 'failed', lastErrorCode: code, leaseToken: null, leaseUntil: null, updatedAt: new Date() }
+            : { status: 'queued', leaseToken: null, leaseUntil: null, updatedAt: new Date() }).where(where).returning({ title: documents.title, source: documents.source });
+          if (exhausted && updated.length) {
+            await recordEvent(db, { documentId: message.body.documentId, eventType: 'processing_failed', message: 'Bounded processing retries were exhausted; a human can inspect and retry this job. Pages already extracted are kept.', details: { code, attempts: message.attempts } });
+            const failed = updated[0];
+            await notifyEngineAdmins(env, 'processing_failed', { title: failed.title, documentId: message.body.documentId, status: 'failed', source: failed.source === 'google_drive' ? 'Google Drive' : 'Website', detail: code });
+          }
+          if (exhausted) message.ack();
+        } catch { /* best-effort; the scheduled recovery job will reclaim a stale lease */ }
+        if (message.attempts < 4) message.retry({ delaySeconds: Math.min(30 * 2 ** Math.min(message.attempts, 5), 900) });
       }
     }
   },

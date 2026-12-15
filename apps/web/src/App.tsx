@@ -7,8 +7,7 @@ import {
   Pencil, Plus, RefreshCw, Search, Settings, ShieldCheck, Sparkles, Upload, Users,
   X, XCircle, Zap,
 } from 'lucide-react';
-import { api, type EngineHealth } from './lib/api';
-import { preparePages, type PreparedPage } from './lib/prepareDocument';
+import { api, type EngineHealth, type IntegrationStatus } from './lib/api';
 import { demoDocuments, demoUser } from './lib/demo';
 import type { DocumentStatus, EngineDocument, EngineRole, EngineUser } from './types';
 import { SettingsView } from './views/SettingsView';
@@ -86,6 +85,8 @@ export default function App() {
   const [healthError, setHealthError] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invitationUrl, setInvitationUrl] = useState('');
+  const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
+  const [driveSyncing, setDriveSyncing] = useState(false);
 
   const selected = documents.find((doc) => doc.id === selectedId) || null;
   const pendingCount = documents.filter((doc) => doc.status === 'needs_review').length;
@@ -127,11 +128,36 @@ export default function App() {
   useEffect(() => {
     if (!demoMode && user && documents.some((doc) => ['uploaded', 'queued', 'processing', 'handoff_pending'].includes(doc.status))) {
       const timer = window.setInterval(() => {
-        void api.documents().then((docs) => setDocuments((current) => docs.map((doc) => { const prior = current.find((item) => item.id === doc.id); return { ...doc, events: prior?.events || doc.events }; }))).catch(() => undefined);
+        void api.documents().then((docs) => setDocuments((current) => docs.map((doc) => {
+          const prior = current.find((item) => item.id === doc.id);
+          // The list endpoint returns summaries; keep the loaded detail fields
+          // (events, revisions, metadata) for the document currently open in review.
+          if (prior && doc.id === selectedId && prior.events?.length) return { ...doc, events: prior.events, revisions: prior.revisions, metadata: prior.metadata };
+          return doc;
+        }))).catch(() => undefined);
       }, 5000);
       return () => window.clearInterval(timer);
     }
-  }, [documents, user]);
+  }, [documents, user, selectedId]);
+
+  useEffect(() => {
+    if (demoMode || !user || user.role !== 'engine_admin') { setIntegrationStatus(null); return; }
+    let active = true;
+    void api.integrationStatus().then((status) => { if (active) setIntegrationStatus(status); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [user]);
+
+  async function handleDriveSync() {
+    setDriveSyncing(true);
+    try {
+      const summary = await api.syncGoogleDrive();
+      const docs = await api.documents();
+      setDocuments(docs);
+      setToast(`Google Drive sync finished: ${summary.filesSeen} file(s) seen, ${summary.imported} imported, ${summary.skipped} skipped${summary.errors ? `, ${summary.errors} error(s)` : ''}.`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Google Drive sync failed.');
+    } finally { setDriveSyncing(false); }
+  }
 
   useEffect(() => {
     if (demoMode || !user || !selectedId) return;
@@ -239,6 +265,12 @@ export default function App() {
     }
   }
 
+  function openDocument(id: string) {
+    setSelectedId(id);
+    setSection('review');
+    setReviewStage('station');
+  }
+
   async function handleUpload() {
     if (!uploadFile) return;
     setUploadBusy(true);
@@ -255,34 +287,14 @@ export default function App() {
           setDocuments((items) => [created, ...items]);
         }
         setSelectedId(created.id);
-        let pageCount = 0;
-        let batch: PreparedPage[] = [];
-        let batchBytes = 0;
-        const maxBatchPages = 20;
-        // Keep requests comfortably below the Worker 24 MiB limit while allowing
-        // large PDFs to upload in batches of up to twenty pages.
-        const maxBatchBytes = 18 * 1024 * 1024;
-        const sendBatch = async () => {
-          if (!batch.length) return;
-          setUploadProgress(`Sending source pages through ${batch[batch.length - 1].pageNumber}…`);
-          await api.uploadPages(created.id, batch);
-          batch = [];
-          batchBytes = 0;
-        };
-        // Browser-side rendering keeps original pages available for exact review.
-        for await (const prepared of preparePages(uploadFile)) {
-          const preparedBytes = new TextEncoder().encode(JSON.stringify(prepared)).byteLength;
-          if (batch.length && (batch.length >= maxBatchPages || batchBytes + preparedBytes > maxBatchBytes)) await sendBatch();
-          batch.push(prepared);
-          batchBytes += preparedBytes;
-          pageCount = prepared.pageNumber;
-          setUploadProgress(`Preparing source page ${pageCount}…`);
-        }
-        await sendBatch();
-        await api.completeUpload(created.id, pageCount);
+        // The original PDF/DOCX/TXT/image is already stored privately by the API. The
+        // Worker now extracts the stored source in resumable batches, skipping pages
+        // that were already extracted, so the browser no longer sends page text.
+        setUploadProgress('Queueing batched extraction from the stored source…');
+        await api.startProcessing(created.id);
         const ready = await api.document(created.id);
         setDocuments((items) => items.map((item) => item.id === created.id ? ready : item));
-        setToast('Source uploaded and processing queued. It is private until the engine administrator approves it.');
+        setToast('Source uploaded and batched extraction queued. It is private until the engine administrator approves it.');
       } else {
         const item: EngineDocument = {
           id: `demo-${Date.now()}`, title: uploadFile.name, category: uploadCategory,
@@ -426,9 +438,9 @@ export default function App() {
 
           {section === 'upload' ? <UploadView onOpen={() => setUploadOpen(true)} /> : null}
           {section === 'analytics' ? <AnalyticsView documents={documents} /> : null}
-          {section === 'settings' ? <SettingsView onToast={setToast} /> : null}
-          {section === 'search' ? <LibraryView documents={visibleDocuments} onSelect={(id) => { setSelectedId(id); setSection('review'); setReviewStage('station'); }} /> : null}
-          {section === 'queue' && <ProcessingQueuePage documents={documents.filter((doc) => ['uploaded', 'queued', 'processing', 'failed'].includes(doc.status))} onUpload={() => setUploadOpen(true)} onOpen={(id) => { setSelectedId(id); setSection('review'); setReviewStage('station'); }} />}
+          {section === 'settings' ? <SettingsView onToast={setToast} integrationStatus={integrationStatus} driveSyncing={driveSyncing} onDriveSync={() => void handleDriveSync()} /> : null}
+          {section === 'search' ? <LibraryView documents={visibleDocuments} onSelect={openDocument} /> : null}
+          {section === 'queue' && <ProcessingQueuePage documents={documents.filter((doc) => ['uploaded', 'queued', 'processing', 'failed'].includes(doc.status))} onUpload={() => setUploadOpen(true)} onOpen={openDocument} />}
           {section === 'review' && reviewStage === 'queue' && <ReviewQueuePage documents={documents.filter((doc) => ['needs_review', 'failed'].includes(doc.status))} onOpen={(id) => { setSelectedId(id); setReviewStage('station'); setReviewConfirmed(false); }} />}
           {section === 'review' && reviewStage === 'station' && selected && <ReviewInformationStation document={selected} editing={editing} setEditing={setEditing} text={draftText} setText={setDraftText} onMetadataSave={handleMetadataSave} onTextSave={handleSaveText} onReprocess={handleReprocess} onRetryHandoff={handleRetryHandoff} onBack={() => { setReviewStage('queue'); setSelectedId(null); }} onStart={() => { setReviewConfirmed(false); setReviewStage('reader'); }} />} 
 
@@ -441,12 +453,12 @@ export default function App() {
             </section>
 
             <section className="work-grid">
-              <QueueCard documents={visibleDocuments} selectedId={selectedId} onSelect={setSelectedId} onViewAll={() => setSection('queue')} onUpload={() => setUploadOpen(true)} />
+              <QueueCard documents={visibleDocuments} selectedId={selectedId} onSelect={openDocument} onViewAll={() => setSection('queue')} onUpload={() => setUploadOpen(true)} />
               <DocumentTypes documents={documents} />
             </section>
 
             {documents.length === 0 && <EmptyState onUpload={() => setUploadOpen(true)} />}
-            {documents.length > 0 && <RecentActivity documents={documents} onSelect={(id) => { setSelectedId(id); setSection('review'); setReviewStage('station'); }} />}
+            {documents.length > 0 && <RecentActivity documents={documents} onSelect={openDocument} />}
           </>}
         </div>
       </main>
@@ -631,16 +643,16 @@ function InviteModal({ invitationUrl, setInvitationUrl, onClose }: { invitationU
 
 function UploadModal({ file, setFile, category, setCategory, busy, progress, categoryLocked, onClose, onSubmit }:  { file: File | null; setFile: (value: File | null) => void; category: string; setCategory: (value: string) => void; busy: boolean; progress: string; categoryLocked: boolean; onClose: () => void; onSubmit: () => void }) {
   const [dragging, setDragging] = useState(false);
-  const maxBytes = 20 * 1024 * 1024;
+  const maxBytes = 24 * 1024 * 1024;
   function acceptFile(candidate?: File) {
     if (!candidate) return;
     const permitted = /\.(pdf|docx|txt|png|jpe?g|webp)$/i.test(candidate.name);
     if (!permitted) { window.alert('Choose a PDF, DOCX, TXT, PNG, JPG or WEBP document.'); return; }
-    if (candidate.size > maxBytes) { window.alert('This engine currently accepts files up to 20 MB.'); return; }
+    if (candidate.size > maxBytes) { window.alert('This engine currently accepts files up to 24 MB.'); return; }
     setFile(candidate);
   }
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="upload-modal" role="dialog" aria-modal="true" aria-labelledby="upload-title"><div className="modal-head"><div><span className="eyebrow">SECURE ENGINE INTAKE</span><h2 id="upload-title">Upload document</h2></div><button className="icon-button" onClick={onClose} aria-label="Close upload"><X size={20} /></button></div><p className="modal-intro">Your document enters a private review queue. Uploading does not approve or publish it.</p>
     <label className="form-label" htmlFor="document-category">Document category</label><select id="document-category" value={category} disabled={categoryLocked} onChange={(event) => setCategory(event.target.value)}>{categories.map((item) => <option key={item}>{item}</option>)}</select>
-    <div className={`file-drop ${dragging ? 'file-drop-active' : ''} ${file ? 'file-selected' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); acceptFile(event.dataTransfer.files[0]); }} onClick={() => document.getElementById('upload-input')?.click()}><input id="upload-input" type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp" hidden onChange={(event) => acceptFile(event.target.files?.[0])} />{file ? <><span className="file-drop-icon"><FileText size={22} /></span><strong>{file.name}</strong><small>{(file.size / 1024 / 1024).toFixed(2)} MB · Ready to submit</small></> : <><span className="file-drop-icon"><Upload size={22} /></span><strong>Drop a file here or browse</strong><small>PDF, DOCX, TXT, JPG, PNG or WEBP · up to 20 MB</small></>}</div>
+    <div className={`file-drop ${dragging ? 'file-drop-active' : ''} ${file ? 'file-selected' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); acceptFile(event.dataTransfer.files[0]); }} onClick={() => document.getElementById('upload-input')?.click()}><input id="upload-input" type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp" hidden onChange={(event) => acceptFile(event.target.files?.[0])} />{file ? <><span className="file-drop-icon"><FileText size={22} /></span><strong>{file.name}</strong><small>{(file.size / 1024 / 1024).toFixed(2)} MB · Ready to submit</small></> : <><span className="file-drop-icon"><Upload size={22} /></span><strong>Drop a file here or browse</strong><small>PDF, DOCX, TXT, JPG, PNG or WEBP · up to 24 MB</small></>}</div>
     <div className="privacy-note"><ShieldCheck size={16} /><span>Source bytes stay private. A document is not sent to Fire Counsel until an engine administrator approves it.</span></div>{busy && <div className="upload-progress"><LoaderCircle size={15} className="spin" /><span>{progress || 'Preparing secure upload…'}</span></div>}<div className="modal-actions"><button className="button-outline" onClick={onClose}>Cancel</button><button className="button-primary" disabled={!file || busy} onClick={onSubmit}>{busy ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />} {busy ? 'Submitting…' : 'Upload for processing'}</button></div></section></div>;
 }

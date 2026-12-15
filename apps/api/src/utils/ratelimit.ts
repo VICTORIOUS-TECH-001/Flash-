@@ -32,7 +32,16 @@ export function rateLimitSize(): number {
   return buckets.size;
 }
 
+/**
+ * Rate-limit bucket key. `CF-Connecting-IP` is set by Cloudflare and cannot be spoofed
+ * by the caller. `X-Forwarded-For` is only consulted when Cloudflare's header is absent
+ * (a non-Cloudflare deployment); its left-most entry is caller-controlled, so it is
+ * used as a best-effort bucket only — the per-isolate limiter is not a substitute for
+ * durable rate limiting in front of sign-in.
+ */
 export function clientKey(c: { req: { header(name: string): string | undefined } }, scope: string): string {
-  const ip = c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For') || 'unknown';
+  const cloudflareIp = c.req.header('CF-Connecting-IP')?.trim();
+  const forwarded = c.req.header('X-Forwarded-For')?.split(',')[0]?.trim();
+  const ip = cloudflareIp || forwarded || 'unknown';
   return `${scope}:${ip}`;
 }

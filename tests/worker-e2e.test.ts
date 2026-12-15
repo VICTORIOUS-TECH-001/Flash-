@@ -1,39 +1,10 @@
 // @vitest-environment node
-import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PGlite } from '@electric-sql/pglite';
-import { drizzle } from 'drizzle-orm/pglite';
-import * as schema from '../apps/api/src/db/schema';
 import type { EngineBindings } from '../apps/api/src/env';
 import { createApp } from '../apps/api/src/app';
 import { processDocumentMessage } from '../apps/api/src/services/processor';
 import type { ProcessingMessage } from '../apps/api/src/env';
-
-function makeBucket() {
-  const objects = new Map<string, Uint8Array>();
-  return {
-    objects,
-    async put(key: string, value: ArrayBuffer | ArrayBufferView | Blob | string) {
-      if (typeof value === 'string') objects.set(key, new TextEncoder().encode(value));
-      else if (value instanceof Blob) objects.set(key, new Uint8Array(await value.arrayBuffer()));
-      else if (value instanceof ArrayBuffer) objects.set(key, new Uint8Array(value));
-      else objects.set(key, new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)));
-    },
-    async get(key: string) {
-      const bytes = objects.get(key);
-      if (!bytes) return null;
-      const owned = new Uint8Array(bytes);
-      return { body: new Response(owned).body, arrayBuffer: async () => owned.buffer, httpMetadata: { contentType: 'application/pdf' } };
-    },
-    async delete(key: string) { objects.delete(key); },
-  };
-}
-
-function cookieFrom(response: Response) {
-  const value = response.headers.get('set-cookie');
-  if (!value) throw new Error('Expected an engine session cookie.');
-  return value.split(';')[0];
-}
+import { cookieFrom, makeBucket, makeEngineDatabase, makePdf } from './helpers/fixtures';
 
 async function signCallback(secret: string, timestamp: string, body: string) {
   const encoder = new TextEncoder();
@@ -45,7 +16,7 @@ async function signCallback(secret: string, timestamp: string, body: string) {
 }
 
 describe('synthetic Worker intake-to-review lifecycle', () => {
-  let pg: PGlite;
+  let pg: Awaited<ReturnType<typeof makeEngineDatabase>>['pg'];
   let env: EngineBindings;
   let sourceBucket: ReturnType<typeof makeBucket>;
   let queued: ProcessingMessage[];
@@ -53,14 +24,12 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
   let fireCounselFetch: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
-    pg = new PGlite();
-    let migration = await readFile(new URL('../apps/api/migrations/0001_engine.sql', import.meta.url), 'utf8');
-    migration = migration.replace(/^CREATE EXTENSION IF NOT EXISTS pgcrypto;\s*$/m, '');
-    await pg.exec(migration);
+    const database = await makeEngineDatabase();
+    pg = database.pg;
+    const db = database.db;
     sourceBucket = makeBucket();
     queued = [];
     fireCounselFetch = vi.fn(async () => Response.json({ success: true, accepted: true, status: 'pending_admin_review', job_id: 'fc-synthetic-receipt-1', message: 'Document received successfully.' }, { status: 201 }));
-    const db = drizzle(pg, { schema });
     env = {
       APP_ENV: 'test', MOCK_PROVIDERS: 'true', MOCK_FIRE_COUNSEL: 'true',
       DATABASE_URL: 'pglite://in-memory-only', DB: db,
@@ -89,31 +58,31 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     const adminCookie = cookieFrom(login);
     const admin = (await login.json() as { data: { user: { id: string } } }).data.user;
 
-    const file = new File(['%PDF-1.4 synthetic source'], 'mock-legal-source.pdf', { type: 'application/pdf' });
+    const pageText = 'Synthetic source text. Citation FC-TEST-104 must remain exact.';
+    const pdf = makePdf([[pageText]]);
+    const file = new File([pdf], 'mock-legal-source.pdf', { type: 'application/pdf' });
     const form = new FormData(); form.set('file', file); form.set('category', 'Past Questions');
     const upload = await app.request('/api/documents', { method: 'POST', headers: { Cookie: adminCookie }, body: form }, env);
     expect(upload.status).toBe(201);
     const documentId = (await upload.json() as { data: { id: string } }).data.id;
     expect(sourceBucket.objects.size).toBe(1);
 
-    const pageText = 'Synthetic source text. Citation FC-TEST-104 must remain exact.';
-    const pages = await app.request(`/api/documents/${documentId}/pages`, {
-      method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pages: [{ pageNumber: 1, rawText: pageText }] }),
-    }, env);
-    expect(pages.status).toBe(202);
+    // The whole PDF is stored by the API; the Worker extracts its text batches itself.
     const complete = await app.request(`/api/documents/${documentId}/complete-upload`, {
       method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ pageCount: 1 }),
     }, env);
     expect(complete.status).toBe(202);
     expect(queued).toHaveLength(1);
 
-    // A second complete-upload must not enqueue a second job or report success.
+    // A repeated queue request must not enqueue a second job or report success.
     const repeatComplete = await app.request(`/api/documents/${documentId}/complete-upload`, {
       method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ pageCount: 1 }),
     }, env);
-    expect(repeatComplete.status).toBe(409);
+    expect(repeatComplete.status).toBe(202);
+    expect(queued).toHaveLength(1);
+    const startWhileQueued = await app.request(`/api/documents/${documentId}/start`, { method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: '{}' }, env);
+    expect(startWhileQueued.status).toBe(202);
     expect(queued).toHaveLength(1);
 
     await processDocumentMessage(queued[0], env);
@@ -174,7 +143,7 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     const outbound = JSON.parse(String(outgoingInit.body)) as Record<string, unknown>;
     expect(outbound.content).toContain('Corrected synthetic text');
     expect(outbound).not.toHaveProperty('source_file');
-    expect(sourceBucket.objects.size).toBe(0); // only removed after the mock durable receipt
+    expect(sourceBucket.objects.size).toBe(1); // the original stays private in the engine for a safe retry
 
     const beforeCounsel = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: adminCookie } }, env);
     expect((await beforeCounsel.json() as { data: { status: string } }).data.status).toBe('sent_to_counsel');
@@ -219,7 +188,7 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     expect((await unchanged.json() as { data: { status: string } }).data.status).toBe('counsel_approved');
   });
 
-  it('processes a large scanned-page preview without argument-limit failures', async () => {
+  it('extracts a multi-page stored source across queued batches until review', async () => {
     await pg.query(`INSERT INTO engine_users (id, email, display_name, role, password_hash, password_salt) VALUES ('admin-synthetic-2', 'image@synthetic.test', 'Image Test', 'engine_admin', 'hash-value', 'salt-value')`);
     const login = await app.request('/api/auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -227,26 +196,28 @@ describe('synthetic Worker intake-to-review lifecycle', () => {
     }, env);
     expect(login.status).toBe(200);
     const cookie = cookieFrom(login);
-    const source = new File(['%PDF-1.4 synthetic scan'], 'synthetic-scan.pdf', { type: 'application/pdf' });
+    // A large stored source (many pages) is read from storage in batches; the client
+    // never uploads page text or page images, so there is no argument/limit boundary.
+    const largePages = Array.from({ length: 12 }, (_, index) => [`Synthetic scanned page ${index + 1}`]);
+    const source = new File([makePdf(largePages)], 'synthetic-scan.pdf', { type: 'application/pdf' });
     const form = new FormData(); form.set('file', source); form.set('category', 'Synthetic');
     const uploaded = await app.request('/api/documents', { method: 'POST', headers: { Cookie: cookie }, body: form }, env);
     expect(uploaded.status).toBe(201);
     const documentId = (await uploaded.json() as { data: { id: string } }).data.id;
-
-    const preview = new Uint8Array(256_000);
-    preview.set([0xff, 0xd8, 0xff]);
-    const pages = await app.request(`/api/documents/${documentId}/pages`, {
-      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pages: [{ pageNumber: 1, rawText: 'Synthetic scanned page', imageBase64: Buffer.from(preview).toString('base64'), imageMimeType: 'image/jpeg' }] }),
-    }, env);
-    expect(pages.status).toBe(202);
     const complete = await app.request(`/api/documents/${documentId}/complete-upload`, {
-      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ pageCount: 1 }),
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ pageCount: 12 }),
     }, env);
     expect(complete.status).toBe(202);
-    await processDocumentMessage(queued[0], env);
-    const detail = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: cookie } }, env);
-    expect((await detail.json() as { data: { status: string } }).data.status).toBe('needs_review');
+    // Drive the queued batches until processing reaches review.
+    let guard = 0;
+    let status = '';
+    do {
+      await processDocumentMessage(queued[queued.length - 1], env);
+      const detail = await app.request(`/api/documents/${documentId}`, { headers: { Cookie: cookie } }, env);
+      status = (await detail.json() as { data: { status: string } }).data.status;
+      guard += 1;
+    } while (status !== 'needs_review' && guard < 12);
+    expect(status).toBe('needs_review');
   });
 
 });

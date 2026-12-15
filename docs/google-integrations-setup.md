@@ -15,17 +15,36 @@ Required private Worker settings:
 - `GMAIL_NOTIFY_TO` — comma-separated administrative recipients
 - `ENGINE_PUBLIC_URL` — optional HTTPS URL for the private engine UI
 
+`GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` and `GOOGLE_OAUTH_REFRESH_TOKEN` are accepted as aliases for the same OAuth client, so a deployment that used the older names keeps working. Set one set, not both.
+
 Create/authorize a Google OAuth client for Gmail API, obtain offline access for the dedicated sending mailbox, and privately store its refresh token. Restrict access to the Cloudflare environment to trusted maintainers. Test with a non-sensitive synthetic upload first. Health checks only report whether configuration appears present; they do not send a test email. Delivery failure must not block processing or approval; investigate through engine events and provider logs without logging token values.
 
-Notices currently cover website upload, processing ready for review, terminal processing failure, Fire Counsel pending-review receipt/failure, and Fire Counsel decision callback. Drive notices will naturally follow when Drive intake is implemented.
+Notices cover website upload, Drive import, processing ready for review, terminal processing failure, Fire Counsel pending-review receipt/failure, and Fire Counsel decision callbacks.
 
-## Google Drive intake — not implemented yet
+## Google Drive intake
 
-The current scheduled Drive poller is a no-op. Setting these values does not activate file import:
+Drive intake uses a **read-only service account**. Configure these private Worker settings:
 
-- `GOOGLE_SERVICE_ACCOUNT_JSON`
-- `GOOGLE_DRIVE_FOLDER_IDS`
+- `GOOGLE_SERVICE_ACCOUNT_JSON` — the service-account key JSON, or the base64 encoding of that JSON (convenient for secret stores that mangle multi-line values).
+- `GOOGLE_DRIVE_FOLDER_IDS` — comma-separated folder ids to scan.
+- `GOOGLE_DRIVE_DEFAULT_CATEGORY` — category for imported files (default `Other`).
+- `GOOGLE_DRIVE_INCLUDE_SUBFOLDERS` — `true` to also scan subfolders (default `false`); enable only if the owner confirmed subfolder scanning.
 
-When intake is implemented, configure a dedicated Shared Drive/folder and share only that folder with the service-account identity. Start with read-only Drive scope; grant write scope only if a separately approved behavior genuinely requires it. The planned safe default is top-level folder reads, no recursion unless enabled, originals never moved/deleted/renamed, document revision + file ID deduplication, bounded file/page/size limits, and audit events on import/skip/failure. Do not grant broad access to an entire personal Drive. The engine must not assume that an arbitrary `source_url` is accessible; retrieve only through the configured authenticated Drive API and allowed folder IDs.
+Setup steps (no credential values ever go into chat, commits or issue descriptions):
 
-Before enabling Drive polling, implement and test a staged intake path: authenticate service account, list and download/export allowed files, enforce MIME/size/page limits, register the source into the existing private intake queue, allow the existing page preparation/review flow to process it, and persist idempotent Drive cursor/revision state. Never update the Drive source file as a side effect of processing. No Drive files are currently accessed by this repository.
+1. Create a Google Cloud project, enable the Google Drive API.
+2. Create a service account and download its JSON key. Store the key only in the Worker secrets.
+3. In Google Drive, share each input folder (or the Shared Drive) with the service-account email as a **Viewer**. Do not grant access to a whole personal drive.
+4. Copy the folder ids from each folder URL and set `GOOGLE_DRIVE_FOLDER_IDS`.
+5. Run a scan: the 15-minute cron runs it automatically, or an engine administrator can press **Sync Drive now** in Settings (`POST /api/integrations/google-drive/sync`).
+
+What the poller does:
+
+- Lists only the configured folder ids (and their subfolders only when enabled). Supported types: PDF, DOCX, TXT, JPG/PNG/WEBP, and Google Docs exported to DOCX. Everything else is recorded as `skipped_unsupported`, with a bounded scan size (50 files / 50 folders per run).
+- Records each Drive file id + revision in `engine_drive_files`, so an unchanged revision is never imported twice and a SHA-256 duplicate of an existing engine document is recorded as `skipped_duplicate` instead of re-imported.
+- If a Drive file is edited after it was imported, the new revision is imported only after the previous document has finished (published/rejected). While the older revision is still in review the newer revision is recorded as pending.
+- Never moves, renames, edits or deletes Drive files, and never writes back to Drive. Originals are downloaded privately and are **not** deleted after handoff: the intake contract sends only verified text, so the stored source remains available for a safe delivery retry.
+- Deleted or permission-revoked files surface as an error status (`drive_file_unavailable` / `drive_permission_denied`) and never crash the scan.
+- Drive push notifications are not used: Cloudflare Workers cannot receive Google's webhook verification in this setup, so polling with a 15-minute cron is the reliable, zero-cost option.
+
+The engine never assumes an arbitrary `source_url` grants access; files are retrieved only through the authenticated Drive API for allowed folder ids.
